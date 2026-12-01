@@ -15,6 +15,8 @@ defmodule LawnBot.Adapters.QQ.Shard do
 
   require Logger
 
+  @hello_timeout_ms 10_000
+
   defstruct [
     :name,
     :shard_id,
@@ -22,10 +24,40 @@ defmodule LawnBot.Adapters.QQ.Shard do
     heartbeat_interval: :infinity,
     heartbeat_ref: nil,
     auth_ref: nil,
+    hello_ref: nil,
+    conn_epoch: 0,
     seq: nil,
     awaiting_ack?: false
   ]
 
+  @typedoc """
+  A struct representing the state of a QQ bot shard connection.
+
+  - `name`: the name of the bot, used to fetch configuration and token from ETS or Persistent Term.
+  - `shard_id`: the ID of the shard, used to identify which shard this process is managing.
+  - `session_id`: the session ID for resuming connections, if available.
+  - `heartbeat_interval`: the interval in milliseconds for sending heartbeats to the QQ gateway.
+  - `heartbeat_ref`: a reference to the heartbeat timer.
+  - `auth_ref`: a reference to the authentication timer.
+  - `hello_ref`: a reference to the hello timer. If timeout, the shard will reconnect.
+  - `seq`: the last sequence number received from the QQ gateway, used for resuming connections and
+    acknowledging events.
+  - `awaiting_ack?`: a boolean indicating whether the shard is currently awaiting an ACK from the QQ
+    gateway for a heartbeat.
+  - `conn_epoch`: the connection epoch, used to distinguish between different connection attempts.
+
+    For example, if:
+
+    ```
+    A connection A is established ->
+    a timer T is set to authenticate (e.g., not the first shard)
+    -> connection A unexpectedly disconnects
+    -> connection B is established
+    -> the timer T fires
+    ```
+
+    The timer T should be ignored, because it belongs to the previous connection A.
+  """
   @type t() :: %__MODULE__{
           name: atom(),
           shard_id: non_neg_integer(),
@@ -33,6 +65,8 @@ defmodule LawnBot.Adapters.QQ.Shard do
           heartbeat_interval: timeout(),
           heartbeat_ref: reference() | nil,
           auth_ref: reference() | nil,
+          hello_ref: reference() | nil,
+          conn_epoch: non_neg_integer(),
           seq: non_neg_integer() | nil,
           awaiting_ack?: boolean()
         }
@@ -60,9 +94,11 @@ defmodule LawnBot.Adapters.QQ.Shard do
   def handle_connect(_conn, state) do
     state =
       state
-      |> cancel_timer(:heartbeat_ref)
-      |> cancel_timer(:auth_ref)
+      |> cancel_timer([:heartbeat_ref, :auth_ref, :hello_ref])
       |> Map.put(:awaiting_ack?, false)
+      |> Map.update!(:conn_epoch, &(&1 + 1))
+
+    state = start_timer(state, :hello_ref, :hello_timeout, @hello_timeout_ms)
 
     {:ok, state}
   end
@@ -74,12 +110,12 @@ defmodule LawnBot.Adapters.QQ.Shard do
       {:ok, payload} when is_map(payload) ->
         handle_payload(payload, state)
 
-      {:ok, other} ->
-        Logger.warning("Ignoring non-object QQ gateway payload: #{inspect(other)}")
+      {:ok, _other} ->
+        Logger.warning("Ignoring non-object QQ gateway payload")
         {:ok, state}
 
-      {:error, reason} ->
-        Logger.warning("Ignoring invalid QQ gateway JSON: #{inspect(reason)}")
+      {:error, _reason} ->
+        Logger.warning("Ignoring invalid QQ gateway JSON")
         {:ok, state}
     end
   end
@@ -87,7 +123,27 @@ defmodule LawnBot.Adapters.QQ.Shard do
   def handle_frame(_frame, state), do: {:ok, state}
 
   @impl WebSockex
-  def handle_info(:authenticate, state) do
+  @spec handle_info(
+          {:authenticate, non_neg_integer()}
+          | {:heartbeat, non_neg_integer()}
+          | {:hello_timeout, non_neg_integer()}
+          | term(),
+          t()
+        ) ::
+          {:ok, t()} | {:reply, {:text, String.t()}, t()} | {:close, t()}
+  def handle_info({:authenticate, epoch}, %{conn_epoch: epoch} = state), do: authenticate(state)
+
+  def handle_info({:heartbeat, epoch}, %{conn_epoch: epoch} = state), do: heartbeat(state)
+
+  def handle_info({:hello_timeout, epoch}, %{conn_epoch: epoch, hello_ref: ref} = state)
+      when is_reference(ref) do
+    Logger.warning("Hello timed out on #{shard_name(state)}, reconnecting")
+    {:close, %{state | hello_ref: nil}}
+  end
+
+  def handle_info(_message, state), do: {:ok, state}
+
+  defp authenticate(state) do
     access_token = TokenStore.get(state.name)
 
     {action, payload} =
@@ -100,7 +156,7 @@ defmodule LawnBot.Adapters.QQ.Shard do
     {:reply, {:text, JSON.encode!(payload)}, schedule_heartbeat(%{state | awaiting_ack?: false})}
   end
 
-  def handle_info(:heartbeat, state) do
+  defp heartbeat(state) do
     if state.awaiting_ack? do
       Logger.warning("ACK missed on #{shard_name(state)}, reconnecting to resume")
       {:close, %{state | awaiting_ack?: false}}
@@ -109,8 +165,6 @@ defmodule LawnBot.Adapters.QQ.Shard do
       {:reply, heartbeat_frame(state), state}
     end
   end
-
-  def handle_info(_message, state), do: {:ok, state}
 
   @impl WebSockex
   def handle_cast(_message, state), do: {:ok, state}
@@ -131,7 +185,7 @@ defmodule LawnBot.Adapters.QQ.Shard do
 
     case payload do
       %{"t" => "READY", "d" => %{"session_id" => session_id}} ->
-        Logger.info("READY on #{shard_name(state)}, session_id=#{session_id}")
+        Logger.info("READY on #{shard_name(state)}")
         {:ok, %{state | session_id: session_id}}
 
       %{"t" => "RESUMED"} ->
@@ -143,7 +197,7 @@ defmodule LawnBot.Adapters.QQ.Shard do
         {:ok, state}
 
       _ ->
-        Logger.debug("Unknown payload on #{shard_name(state)}: #{inspect(payload)}")
+        Logger.debug("Unknown payload on #{shard_name(state)}.")
         {:ok, state}
     end
   end
@@ -166,7 +220,11 @@ defmodule LawnBot.Adapters.QQ.Shard do
 
   # Hello：心跳周期以此为准，延时后发起 Identify/Resume。
   defp handle_payload(%{"op" => 10, "d" => %{"heartbeat_interval" => interval}}, state) do
-    state = %{state | heartbeat_interval: interval, awaiting_ack?: false}
+    state =
+      state
+      |> cancel_timer(:hello_ref)
+      |> Map.merge(%{heartbeat_interval: interval, awaiting_ack?: false})
+
     Logger.info("Hello on #{shard_name(state)}, heartbeat interval #{interval}ms")
     {:ok, schedule_authenticate(state)}
   end
@@ -209,10 +267,10 @@ defmodule LawnBot.Adapters.QQ.Shard do
 
   defp start_timer(state, key, message, delay) do
     state = cancel_timer(state, key)
-    %{state | key => Process.send_after(self(), message, delay)}
+    %{state | key => Process.send_after(self(), {message, state.conn_epoch}, delay)}
   end
 
-  defp cancel_timer(state, key) do
+  defp cancel_timer(state, key) when is_atom(key) do
     case Map.get(state, key) do
       nil ->
         state
@@ -222,6 +280,9 @@ defmodule LawnBot.Adapters.QQ.Shard do
         %{state | key => nil}
     end
   end
+
+  defp cancel_timer(state, keys) when is_list(keys),
+    do: Enum.reduce(keys, state, fn key, acc -> cancel_timer(acc, key) end)
 
   defp heartbeat_frame(state), do: {:text, JSON.encode!(%{"op" => 1, "d" => state.seq})}
 
@@ -283,7 +344,16 @@ defmodule LawnBot.Adapters.QQ.Shard do
         :ok
 
       {:error, reason} ->
-        Logger.warning("Failed to send QQ message: #{inspect(reason)}")
+        case reason do
+          {:qq_api, status, code, _message} ->
+            Logger.warning("Failed to send QQ message: HTTP #{status}, #{code}")
+
+          {:unexpected_response, status, _response} ->
+            Logger.warning("Failed to send QQ message: HTTP #{status}, unexpected response")
+
+          _error ->
+            Logger.warning("Failed to send QQ message")
+        end
     end
   end
 

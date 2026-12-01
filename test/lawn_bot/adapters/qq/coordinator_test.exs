@@ -1,7 +1,9 @@
 defmodule LawnBot.Adapters.QQ.CoordinatorTest do
   use ExUnit.Case, async: false
 
+  alias LawnBot.Adapters.QQ.API
   alias LawnBot.Adapters.QQ.Coordinator
+  alias LawnBot.Response
   alias LawnBot.TestReqStub
   alias LawnBot.TokenStore
 
@@ -90,7 +92,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
     test "stores and schedules the refreshed token" do
       stub(@token_path, token_response("new-token", 7_200))
 
-      assert {:noreply, updated} = Coordinator.handle_info(:refresh_token, state())
+      assert {:noreply, updated, :hibernate} = Coordinator.handle_info(:refresh_token, state())
 
       assert TokenStore.get(@bot) == "QQBot new-token"
       assert updated.attempt_number == 0
@@ -99,10 +101,61 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
       Process.cancel_timer(updated.refresh_ref)
     end
 
+    test "retries QQ message sending once with the latest token after unauthorized" do
+      message_path = "/v2/groups/group-1/messages"
+
+      stub_with(message_path, fn request ->
+        attempt = Process.get(:qq_message_attempt, 0)
+        Process.put(:qq_message_attempt, attempt + 1)
+
+        case attempt do
+          0 ->
+            assert Req.Request.get_header(request, "authorization") == ["QQBot old-token"]
+            TokenStore.put(@bot, "QQBot current-token")
+            Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+
+          1 ->
+            assert Req.Request.get_header(request, "authorization") == ["QQBot current-token"]
+            Req.Response.new(status: 200, body: %{})
+
+          _extra ->
+            Req.Response.new(status: 500, body: %{})
+        end
+      end)
+
+      response = %Response{
+        action: :new_message,
+        session_id: "group-1",
+        session_type: :group,
+        text: "hello"
+      }
+
+      assert :ok = API.send_message(@bot, "QQBot old-token", response)
+      assert Process.get(:qq_message_attempt) == 2
+    end
+
+    test "does not log sensitive API response messages during bootstrap" do
+      stub(
+        @token_path,
+        Req.Response.new(
+          status: 401,
+          body: %{"err_code" => 11_244, "message" => "clientSecret=private-value"}
+        )
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+          assert updated.attempt_number == 1
+        end)
+
+      refute log =~ "private-value"
+    end
+
     test "uses the returned expiry time for the next refresh" do
       stub(@token_path, token_response("new-token", 60))
 
-      assert {:noreply, updated} = Coordinator.handle_info(:refresh_token, state())
+      assert {:noreply, updated, :hibernate} = Coordinator.handle_info(:refresh_token, state())
       assert updated.attempt_number == 0
       assert is_reference(updated.refresh_ref)
 
@@ -189,6 +242,25 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
         Req.Response.new(
           status: 200,
           body: %{"url" => "wss://gateway.example.com", "session_start_limit" => %{}}
+        )
+      )
+
+      assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+      assert updated.attempt_number == 1
+      assert updated.refresh_ref == nil
+    end
+
+    test "retries when the gateway response contains invalid field types" do
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub(
+        @gateway_path,
+        Req.Response.new(
+          status: 200,
+          body: %{
+            "url" => "wss://gateway.example.com",
+            "session_start_limit" => %{"max_concurrency" => "invalid", "remaining" => 1}
+          }
         )
       )
 

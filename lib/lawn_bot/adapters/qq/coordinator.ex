@@ -42,16 +42,17 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
   def handle_continue(:bootstrap, state), do: bootstrap(state)
 
   @impl GenServer
-  @spec handle_info(:refresh_token | term(), state()) :: {:noreply, state()}
+  @spec handle_info(:refresh_token | term(), state()) ::
+          {:noreply, state()} | {:noreply, state(), :hibernate}
   def handle_info(:refresh_token, state) do
     name = state.name
 
-    case fetch_auth(state) do
+    case API.fetch_access_token(state.name) do
       {:ok, auth} ->
         Logger.info("Refreshed token for #{Utils.bot_name(name)}")
         TokenStore.put(name, auth.access_token)
         state = state |> schedule_token_refresh(auth.expires_in) |> Map.put(:attempt_number, 0)
-        {:noreply, schedule_token_refresh(state, auth.expires_in)}
+        {:noreply, schedule_token_refresh(state, auth.expires_in), :hibernate}
 
       {:error, error} ->
         log_failure("Failed to refresh token for", name, error)
@@ -66,26 +67,12 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
   def handle_info(:bootstrap, state), do: bootstrap(state)
   def handle_info(_message, state), do: {:noreply, state}
 
-  # Fetch the bot's access token and refresh time from the QQ API.
-  @spec fetch_auth(state()) ::
-          {:ok, %{access_token: String.t(), expires_in: pos_integer()}}
-          | {:error, {:invalid_field_type, String.t()}}
-          | Utils.api_call_error()
-  defp fetch_auth(state), do: API.fetch_access_token(state.name)
-
-  # Fetch the gateway URL and recommended shard count.
-  @spec fetch_gateway(String.t(), state()) ::
-          {:ok, %{url: String.t(), max_concurrency: pos_integer(), remaining: non_neg_integer()}}
-          | {:error, {:invalid_field_type, String.t()}}
-          | Utils.api_call_error()
-  defp fetch_gateway(access_token, state), do: API.fetch_gateway(state.name, access_token)
-
   @spec bootstrap(state()) :: {:noreply, state()} | {:noreply, state(), :hibernate}
   defp bootstrap(state) do
     name = state.name
 
-    with {:ok, auth} <- fetch_auth(state),
-         {:ok, gateway} <- fetch_gateway(auth.access_token, state) do
+    with {:ok, auth} <- API.fetch_access_token(state.name),
+         {:ok, gateway} <- API.fetch_gateway(state.name, auth.access_token) do
       %{url: url, max_concurrency: max_concurrency, remaining: remaining} = gateway
       workers = PersistentTerm.get({name, :workers})
 
@@ -137,11 +124,8 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
       {:error, {:already_started, pid}} ->
         pid
 
-      {:error, reason} ->
-        Logger.error(
-          "Failed to start #{Utils.bot_name(name)} worker #{worker_id}: #{inspect(reason)}"
-        )
-
+      {:error, _reason} ->
+        Logger.error("Failed to start #{Utils.bot_name(name)} worker #{worker_id}")
         nil
     end
   end
@@ -165,17 +149,17 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
   @spec log_failure(String.t(), atom(), term()) :: :ok
   defp log_failure(prefix, name, error) do
     case error do
-      {:qq_api, http_status, code, message} ->
-        Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, #{code}, #{message}")
+      {:qq_api, http_status, code, _message} ->
+        Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, #{code}")
 
-      {:unexpected_response, http_status, response} ->
-        Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, #{inspect(response)}")
+      {:unexpected_response, http_status, _response} ->
+        Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, unexpected response")
 
       {:invalid_field_type, message} ->
         Logger.error("#{prefix} #{Utils.bot_name(name)}: invalid_field_type: #{message}")
 
-      message ->
-        Logger.error("#{prefix} #{Utils.bot_name(name)}: #{message}")
+      _error ->
+        Logger.error("#{prefix} #{Utils.bot_name(name)}: unexpected error")
     end
   end
 end

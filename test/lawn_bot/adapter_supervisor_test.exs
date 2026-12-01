@@ -10,7 +10,7 @@ defmodule LawnBot.AdapterSupervisorTest do
 
   test "initializes a one-for-one dynamic supervisor" do
     assert {:ok, %{strategy: :one_for_one, intensity: 3, period: 5}} =
-             AdapterSupervisor.init(:test)
+             AdapterSupervisor.init([])
   end
 
   test "reports unsupported platforms with a keyword list of options" do

@@ -5,6 +5,7 @@ defmodule LawnBot.Adapters.QQ.API do
   alias LawnBot.Adapters.QQ.Utils
   alias LawnBot.Attachment
   alias LawnBot.Response
+  alias LawnBot.TokenStore
   alias LawnBot.Utils, as: SharedUtils
 
   require Logger
@@ -18,6 +19,12 @@ defmodule LawnBot.Adapters.QQ.API do
   @upload_concurrency 4
   @upload_part_timeout 120_000
 
+  @async_stream_options [
+    max_concurrency: @upload_concurrency,
+    ordered: true,
+    timeout: @upload_part_timeout
+  ]
+
   @image_extensions ~w(.png .jpg .jpeg .gif .webp .bmp)
   @video_extensions ~w(.mp4)
   @audio_extensions ~w(.silk .mp3 .wav .flac .ogg)
@@ -27,20 +34,15 @@ defmodule LawnBot.Adapters.QQ.API do
           | {:error, {:invalid_field_type, String.t()}}
           | Utils.api_call_error()
   def fetch_access_token(name) do
-    body = %{
-      "appId" => PersistentTerm.get({name, :app_id}),
-      "clientSecret" => PersistentTerm.get({name, :client_secret})
-    }
+    app_id = PersistentTerm.get({name, :app_id})
+    client_secret = PersistentTerm.get({name, :client_secret})
+    body = %{"appId" => app_id, "clientSecret" => client_secret}
 
     case Req.post(@token_url, json: body, finch: finch(name)) do
-      {:ok,
-       %Req.Response{
-         status: 200,
-         body: %{"access_token" => access_token, "expires_in" => expires_in}
-       }} ->
-        with {:ok, access_token} <- SharedUtils.check_empty_string(access_token),
-             {:ok, expires_in} <- SharedUtils.check_pos_int(expires_in) do
-          {:ok, %{access_token: token(access_token), expires_in: expires_in}}
+      {:ok, %Req.Response{status: 200, body: %{"access_token" => token, "expires_in" => time}}} ->
+        with {:ok, token} <- SharedUtils.check_empty_string(token),
+             {:ok, time} <- SharedUtils.check_pos_int(time) do
+          {:ok, %{access_token: token(token), expires_in: time}}
         else
           {:error, message} -> {:error, {:invalid_field_type, message}}
         end
@@ -55,9 +57,7 @@ defmodule LawnBot.Adapters.QQ.API do
           | {:error, {:invalid_field_type, String.t()}}
           | Utils.api_call_error()
   def fetch_gateway(name, access_token) do
-    headers = %{"authorization" => access_token}
-
-    case Req.get(@gateway_url, headers: headers, finch: finch(name)) do
+    case Req.get(@gateway_url, auth: access_token, finch: finch(name)) do
       {:ok,
        %Req.Response{
          status: 200,
@@ -68,13 +68,13 @@ defmodule LawnBot.Adapters.QQ.API do
              "remaining" => remaining
            }
          }
-       }}
-      when is_binary(url) ->
-        with {:ok, max_concurrency} <- SharedUtils.check_pos_int(max_concurrency),
+       }} ->
+        with {:ok, url} <- SharedUtils.check_empty_string(url),
+             {:ok, max_concurrency} <- SharedUtils.check_pos_int(max_concurrency),
              {:ok, remaining} <- SharedUtils.check_non_neg_int(remaining) do
           {:ok, %{url: url, max_concurrency: max_concurrency, remaining: remaining}}
         else
-          {:error, message} -> {:error, {:invalid_gateway_response, message}}
+          {:error, message} -> {:error, {:invalid_field_type, message}}
         end
 
       error ->
@@ -85,7 +85,7 @@ defmodule LawnBot.Adapters.QQ.API do
   @doc "Sends a `LawnBot.Response` to a QQ group or C2C session."
   @spec send_message(atom(), String.t(), Response.t()) :: :ok | Utils.api_call_error()
   def send_message(name, access_token, %Response{action: action} = response)
-      when action in [:reply, :new_message] do
+      when action == :reply or action == :new_message do
     with {:ok, message} <- build_message(response, name, access_token) do
       message =
         if action == :reply do
@@ -94,23 +94,17 @@ defmodule LawnBot.Adapters.QQ.API do
           message
         end
 
-      headers = %{"authorization" => access_token, "content-type" => "application/json"}
-
-      case Req.post(message_url(response), headers: headers, json: message, finch: finch(name)) do
-        {:ok, %Req.Response{status: status}} when status in 200..299 ->
-          :ok
-
-        error ->
-          Utils.check_api_call_error(error)
+      case authorized_request(name, :post, message_url(response), json: message) do
+        {:ok, %Req.Response{status: status}} when status in 200..299 -> :ok
+        error -> Utils.check_api_call_error(error)
       end
     end
   end
 
   def send_message(_name, _access_token, _response), do: :ok
 
-  defp build_message(%Response{attachment: nil} = response, _name, _access_token) do
-    {:ok, message_payload(response, 0)}
-  end
+  defp build_message(%Response{attachment: nil} = response, _name, _access_token),
+    do: {:ok, message_payload(response, 0)}
 
   defp build_message(%Response{attachment: attachment} = response, name, access_token) do
     case upload_attachment(name, access_token, response, attachment) do
@@ -121,7 +115,16 @@ defmodule LawnBot.Adapters.QQ.API do
          |> Map.put("media", %{"file_info" => file_info})}
 
       {:error, reason} ->
-        Logger.warning("Failed to upload attachment: #{inspect(reason)}")
+        case reason do
+          {:qq_api, status, code, _message} ->
+            Logger.warning("Failed to upload attachment: HTTP #{status}, #{code}")
+
+          {:unexpected_response, status, _response} ->
+            Logger.warning("Failed to upload attachment: HTTP #{status}, unexpected response")
+
+          _error ->
+            Logger.warning("Failed to upload attachment")
+        end
 
         if is_binary(response.text) and response.text != "" do
           {:ok, message_payload(response, 0)}
@@ -132,7 +135,7 @@ defmodule LawnBot.Adapters.QQ.API do
   end
 
   defp message_payload(response, msg_type) do
-    %{}
+    Map.new()
     |> maybe_put("content", response.text)
     |> maybe_put("message_reference", reference(response.reference_message_id))
     |> Map.put("msg_type", msg_type)
@@ -144,12 +147,11 @@ defmodule LawnBot.Adapters.QQ.API do
   defp reference(nil), do: nil
   defp reference(message_id), do: %{"message_id" => message_id}
 
-  defp message_url(response) do
-    case response.session_type do
-      :group -> "#{@api_base_url}/v2/groups/#{response.session_id}/messages"
-      :c2c -> "#{@api_base_url}/v2/users/#{response.session_id}/messages"
-    end
-  end
+  defp message_url(%Response{session_type: :group, session_id: session_id}),
+    do: "#{@api_base_url}/v2/groups/#{session_id}/messages"
+
+  defp message_url(%Response{session_type: :c2c, session_id: session_id}),
+    do: "#{@api_base_url}/v2/users/#{session_id}/messages"
 
   defp upload_attachment(name, access_token, response, attachment) do
     with {:ok, source} <- resolve_attachment(attachment) do
@@ -165,12 +167,8 @@ defmodule LawnBot.Adapters.QQ.API do
   defp upload_source(name, access_token, response, %{kind: :file} = source) do
     if source.size <= @inline_upload_limit do
       with {:ok, binary} <- File.read(source.path) do
-        upload_inline(
-          name,
-          access_token,
-          response,
-          Map.merge(source, %{kind: :binary, binary: binary})
-        )
+        body = Map.merge(source, %{kind: :binary, binary: binary})
+        upload_inline(name, access_token, response, body)
       end
     else
       upload_chunked_file(name, access_token, response, source)
@@ -186,12 +184,14 @@ defmodule LawnBot.Adapters.QQ.API do
   end
 
   defp upload_inline(name, access_token, response, source) do
-    upload(name, access_token, response, %{
+    body = %{
       "file_type" => source.file_type,
       "file_name" => source.file_name,
       "file_data" => Base.encode64(source.binary),
       "srv_send_msg" => false
-    })
+    }
+
+    upload(name, access_token, response, body)
   end
 
   defp upload_chunked_binary(name, access_token, response, source) do
@@ -223,11 +223,10 @@ defmodule LawnBot.Adapters.QQ.API do
     end
   end
 
-  defp upload(name, access_token, response, body) do
+  defp upload(name, _access_token, response, body) do
     upload_url = "#{@api_base_url}#{files_path(response)}"
-    headers = %{"authorization" => access_token, "content-type" => "application/json"}
 
-    case Req.post(upload_url, headers: headers, json: body, finch: finch(name)) do
+    case authorized_request(name, :post, upload_url, json: body) do
       {:ok, %Req.Response{status: 200, body: %{"file_info" => file_info}}}
       when is_binary(file_info) ->
         {:ok, file_info}
@@ -302,7 +301,7 @@ defmodule LawnBot.Adapters.QQ.API do
       fn {part, chunk} ->
         with :ok <- put_part(part, chunk), do: {:ok, part_metadata(part, chunk)}
       end,
-      async_stream_options()
+      @async_stream_options
     )
     |> collect_parts()
     |> case do
@@ -329,7 +328,7 @@ defmodule LawnBot.Adapters.QQ.API do
           {:ok, part_metadata(part, chunk)}
         end
       end,
-      async_stream_options()
+      @async_stream_options
     )
     |> collect_parts()
     |> case do
@@ -366,17 +365,7 @@ defmodule LawnBot.Adapters.QQ.API do
     end
   end
 
-  defp part_metadata(part, chunk) do
-    %{part: part, size: byte_size(chunk), md5: hash(:md5, chunk)}
-  end
-
-  defp async_stream_options do
-    [
-      max_concurrency: @upload_concurrency,
-      ordered: true,
-      timeout: @upload_part_timeout
-    ]
-  end
+  defp part_metadata(part, chunk), do: %{part: part, size: byte_size(chunk), md5: hash(:md5, chunk)}
 
   defp collect_parts(stream) do
     stream
@@ -473,8 +462,8 @@ defmodule LawnBot.Adapters.QQ.API do
       {:ok, %Req.Response{status: status}} when status in 200..299 ->
         :ok
 
-      {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:unexpected_response, status, body}}
+      {:ok, %Req.Response{status: status}} ->
+        {:error, {:unexpected_response, status, "response body omitted"}}
 
       {:error, exception} ->
         {:error, Exception.message(exception)}
@@ -497,14 +486,8 @@ defmodule LawnBot.Adapters.QQ.API do
     end
   end
 
-  defp post_api(name, access_token, path, body) do
-    headers = %{"authorization" => access_token, "content-type" => "application/json"}
-
-    case Req.post("#{@api_base_url}#{path}",
-           headers: headers,
-           json: body,
-           finch: finch(name)
-         ) do
+  defp post_api(name, _access_token, path, body) do
+    case authorized_request(name, :post, "#{@api_base_url}#{path}", json: body) do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
 
@@ -514,6 +497,29 @@ defmodule LawnBot.Adapters.QQ.API do
   end
 
   defp hash(algorithm, binary), do: algorithm |> :crypto.hash(binary) |> Base.encode16(case: :lower)
+
+  defp authorized_request(name, method, url, options) do
+    request =
+      Req.Request.new()
+      |> Req.Steps.attach()
+      |> Req.merge(Req.default_options())
+      |> Req.merge(method: method, url: url, finch: finch(name))
+      |> Req.merge(options)
+      |> Req.Request.merge_options(
+        auth: {TokenStore, :get, [name]},
+        retry: &retry_unauthorized/2,
+        max_retries: 1,
+        retry_log_level: false
+      )
+
+    case Req.Request.run_request(request) do
+      {_request, %Req.Response{} = response} -> {:ok, response}
+      {_request, exception} -> {:error, exception}
+    end
+  end
+
+  defp retry_unauthorized(_request, %Req.Response{status: 401}), do: {:delay, 0}
+  defp retry_unauthorized(_request, _response), do: false
 
   defp parse_int(value) when is_integer(value), do: {:ok, value}
 
@@ -629,17 +635,14 @@ defmodule LawnBot.Adapters.QQ.API do
     end
   end
 
-  defp image_media?(extension, mime_type) do
-    mime_prefix?(mime_type, "image/") or extension in @image_extensions
-  end
+  defp image_media?(extension, mime_type),
+    do: mime_prefix?(mime_type, "image/") or extension in @image_extensions
 
-  defp video_media?(extension, mime_type) do
-    mime_prefix?(mime_type, "video/") or extension in @video_extensions
-  end
+  defp video_media?(extension, mime_type),
+    do: mime_prefix?(mime_type, "video/") or extension in @video_extensions
 
-  defp audio_media?(extension, mime_type) do
-    mime_prefix?(mime_type, "audio/") or extension in @audio_extensions
-  end
+  defp audio_media?(extension, mime_type),
+    do: mime_prefix?(mime_type, "audio/") or extension in @audio_extensions
 
   defp mime_prefix?(mime_type, prefix) when is_binary(mime_type),
     do: String.starts_with?(mime_type, prefix)

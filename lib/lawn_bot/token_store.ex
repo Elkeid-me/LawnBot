@@ -3,8 +3,8 @@ defmodule LawnBot.TokenStore do
   Stores the authentication token of each adapter in ETS for fast concurrent read access.
 
   All adapters share the same ETS table, distinguished by the adapter name.
-
-  The table is created and owned by the LawnBot root supervision, and its lifecycle covers all users, so it is assumed that the token always exists.
+  Application startup owns the table lifecycle, and callers may safely request
+  the existing table when the application is already running.
   """
 
   alias :ets, as: ETS
@@ -14,14 +14,20 @@ defmodule LawnBot.TokenStore do
   @type adapter() :: atom()
 
   @doc """
-  Creates a new ETS table for storing the authentication token.
+  Creates the shared ETS table for storing authentication tokens, or returns
+  the existing table when the application is already running.
 
-  The table is created and owned by the LawnBot root supervision, and its lifecycle covers all users.
+  The table is public and named so adapter processes can read and refresh tokens concurrently.
 
-  Always returns the new ETS table.
+  Returns the existing or newly created ETS table.
   """
   @spec new() :: ETS.table()
-  def new, do: ETS.new(@table_name, [:set, :public, :named_table, read_concurrency: true])
+  def new do
+    case ETS.whereis(@table_name) do
+      :undefined -> ETS.new(@table_name, [:set, :public, :named_table, read_concurrency: true])
+      _table -> @table_name
+    end
+  end
 
   @doc """
   Stores the authentication token for the given adapter name.

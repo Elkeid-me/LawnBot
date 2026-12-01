@@ -22,6 +22,11 @@ defmodule LawnBot.TokenStoreTest do
     assert :ets.info(:auth_tokens, :named_table)
   end
 
+  test "reuses the existing named table" do
+    table = TokenStore.new()
+    assert TokenStore.new() == table
+  end
+
   test "stores and retrieves a token by adapter name" do
     TokenStore.new()
 

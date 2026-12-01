@@ -49,10 +49,13 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
   end
 
   defp cancel_timers(shard_state) do
-    Enum.each([shard_state.heartbeat_ref, shard_state.auth_ref], fn
-      ref when is_reference(ref) -> Process.cancel_timer(ref)
-      _other -> :ok
-    end)
+    Enum.each(
+      [shard_state.heartbeat_ref, shard_state.auth_ref, shard_state.hello_ref],
+      fn
+        ref when is_reference(ref) -> Process.cancel_timer(ref)
+        _other -> :ok
+      end
+    )
   end
 
   test "creates a child spec keyed by shard id" do
@@ -69,6 +72,20 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
       assert {:ok, updated} = Shard.handle_frame({:text, payload}, state())
       assert updated.session_id == "session-1"
       assert updated.seq == 7
+    end
+
+    test "does not log the READY session id" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, _state} =
+                   Shard.handle_frame(
+                     {:text, ~s({"op":0,"t":"READY","s":1,"d":{"session_id":"private-session"}})},
+                     state()
+                   )
+        end)
+
+      assert log =~ "READY"
+      refute log =~ "private-session"
     end
 
     test "keeps the highest sequence number" do
@@ -145,14 +162,47 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
       shard_state =
         state(
           awaiting_ack?: true,
-          heartbeat_ref: Process.send_after(self(), :heartbeat, 10_000),
-          auth_ref: Process.send_after(self(), :authenticate, 10_000)
+          heartbeat_ref: Process.send_after(self(), {:heartbeat, state().conn_epoch}, 10_000),
+          auth_ref: Process.send_after(self(), {:authenticate, state().conn_epoch}, 10_000)
         )
 
       assert {:ok, updated} = Shard.handle_connect(:connection, shard_state)
       assert updated.heartbeat_ref == nil
       assert updated.auth_ref == nil
+      assert is_reference(updated.hello_ref)
       refute updated.awaiting_ack?
+
+      cancel_timers(updated)
+    end
+
+    test "ignores timers from a previous connection generation" do
+      shard_state = state(conn_epoch: 2)
+
+      assert {:ok, ^shard_state} = Shard.handle_info({:authenticate, 1}, shard_state)
+      assert {:ok, ^shard_state} = Shard.handle_info({:heartbeat, 1}, shard_state)
+      assert {:ok, ^shard_state} = Shard.handle_info({:hello_timeout, 1}, shard_state)
+    end
+
+    test "closes a connection that never receives Hello" do
+      shard_state = state(conn_epoch: 2, hello_ref: make_ref())
+
+      assert {:close, updated} = Shard.handle_info({:hello_timeout, 2}, shard_state)
+      assert updated.hello_ref == nil
+    end
+
+    test "ignores a queued Hello timeout after Hello was received" do
+      connected = state(conn_epoch: 2, hello_ref: make_ref())
+
+      assert {:ok, after_hello} =
+               Shard.handle_frame(
+                 {:text, ~s({"op":10,"d":{"heartbeat_interval":1000}})},
+                 connected
+               )
+
+      assert after_hello.hello_ref == nil
+      assert {:ok, ^after_hello} = Shard.handle_info({:hello_timeout, 2}, after_hello)
+
+      cancel_timers(after_hello)
     end
   end
 
@@ -160,7 +210,9 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
     test "identifies with configured intents" do
       shard_state = state(heartbeat_interval: 1_000)
 
-      assert {:reply, {:text, response}, updated} = Shard.handle_info(:authenticate, shard_state)
+      assert {:reply, {:text, response}, updated} =
+               Shard.handle_info({:authenticate, shard_state.conn_epoch}, shard_state)
+
       payload = JSON.decode!(response)
 
       assert payload["op"] == 2
@@ -182,7 +234,9 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
     test "resumes an existing session" do
       shard_state = state(session_id: "session-1", seq: 12, heartbeat_interval: 1_000)
 
-      assert {:reply, {:text, response}, updated} = Shard.handle_info(:authenticate, shard_state)
+      assert {:reply, {:text, response}, updated} =
+               Shard.handle_info({:authenticate, shard_state.conn_epoch}, shard_state)
+
       payload = JSON.decode!(response)
 
       assert payload["op"] == 6
@@ -200,7 +254,9 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
       shard_state = state(heartbeat_interval: 1_000)
       TokenStore.put(@bot, "QQBot rotated-token")
 
-      assert {:reply, {:text, response}, updated} = Shard.handle_info(:authenticate, shard_state)
+      assert {:reply, {:text, response}, updated} =
+               Shard.handle_info({:authenticate, shard_state.conn_epoch}, shard_state)
+
       assert JSON.decode!(response)["d"]["token"] == "QQBot rotated-token"
 
       cancel_timers(updated)
@@ -209,7 +265,8 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
     test "sends a heartbeat with the current sequence" do
       shard_state = state(heartbeat_interval: 1_000, seq: 3)
 
-      assert {:reply, {:text, response}, updated} = Shard.handle_info(:heartbeat, shard_state)
+      assert {:reply, {:text, response}, updated} =
+               Shard.handle_info({:heartbeat, shard_state.conn_epoch}, shard_state)
 
       assert JSON.decode!(response) == %{"op" => 1, "d" => 3}
       assert updated.awaiting_ack?
@@ -221,7 +278,9 @@ defmodule LawnBot.Adapters.QQ.ShardTest do
     test "reconnects when a heartbeat is not acknowledged" do
       shard_state = state(awaiting_ack?: true, seq: 3)
 
-      assert {:close, updated} = Shard.handle_info(:heartbeat, shard_state)
+      assert {:close, updated} =
+               Shard.handle_info({:heartbeat, shard_state.conn_epoch}, shard_state)
+
       refute updated.awaiting_ack?
     end
 
