@@ -195,6 +195,93 @@ defmodule LawnBot.Adapters.Lark.BaseWorkerTest do
     assert_receive {:handled, %LawnBot.Event{content: "hello"}}, 2_000
   end
 
+  test "expires cached fragments during periodic pings" do
+    old_fragment = %{
+      sum: 2,
+      parts: %{0 => "partial"},
+      updated_at: System.monotonic_time(:millisecond) - 6_000
+    }
+
+    worker_state = state(fragments: %{"old" => old_fragment})
+
+    assert {:reply, {:binary, _ping}, updated} = Worker.handle_info(:ping, worker_state)
+    assert updated.fragments == %{}
+
+    Process.cancel_timer(updated.ping_ref)
+  end
+
+  test "drops fragment sequences above the reassembly limit" do
+    frame =
+      data_frame("partial", %{
+        "type" => "event",
+        "message_id" => "too-many-parts",
+        "sum" => "129",
+        "seq" => "0"
+      })
+
+    assert {:reply, {:binary, _ack}, updated} =
+             Worker.handle_frame({:binary, Frame.encode_frame(frame)}, state())
+
+    assert updated.fragments == %{}
+  end
+
+  test "enforces a total byte limit across cached messages" do
+    first_fragment =
+      data_frame(:binary.copy("a", 4 * 1_048_576), %{
+        "type" => "event",
+        "message_id" => "large-1",
+        "sum" => "2",
+        "seq" => "0"
+      })
+
+    second_fragment =
+      data_frame(:binary.copy("b", 4 * 1_048_576 + 1), %{
+        "type" => "event",
+        "message_id" => "large-2",
+        "sum" => "2",
+        "seq" => "0"
+      })
+
+    assert {:reply, {:binary, _ack}, after_first} =
+             Worker.handle_frame({:binary, Frame.encode_frame(first_fragment)}, state())
+
+    assert map_size(after_first.fragments) == 1
+
+    assert {:reply, {:binary, _ack}, after_second} =
+             Worker.handle_frame(
+               {:binary, Frame.encode_frame(second_fragment)},
+               after_first
+             )
+
+    assert Map.has_key?(after_second.fragments, "large-1")
+    refute Map.has_key?(after_second.fragments, "large-2")
+  end
+
+  test "enforces the number of cached fragmented messages" do
+    initial_fragments =
+      Map.new(1..32, fn index ->
+        {"cached-#{index}",
+         %{sum: 2, parts: %{0 => "partial"}, updated_at: System.monotonic_time(:millisecond)}}
+      end)
+
+    frame =
+      data_frame("partial", %{
+        "type" => "event",
+        "message_id" => "overflow",
+        "sum" => "2",
+        "seq" => "0"
+      })
+
+    assert {:reply, {:binary, _ack}, updated} =
+             Worker.handle_frame(
+               {:binary, Frame.encode_frame(frame)},
+               state(fragments: initial_fragments)
+             )
+
+    assert map_size(updated.fragments) == 32
+    refute Map.has_key?(updated.fragments, "overflow")
+  end
+
   test "updates the ping interval from pong frames" do
     frame = %Frame{
       method: 0,
@@ -304,5 +391,46 @@ defmodule LawnBot.Adapters.Lark.BaseWorkerTest do
     assert body["msg_type"] == "text"
     assert body["content"] == ~s({"text":"pong"})
     assert Req.Request.get_header(request, "authorization") == ["Bearer " <> @token]
+  end
+
+  test "requests a fresh endpoint after the reconnect budget is exhausted" do
+    start_registry()
+    parent = self()
+    coordinator_key = {LawnBot.Adapters.Feishu.Coordinator, @bot}
+
+    coordinator =
+      spawn(fn ->
+        {:ok, _pid} = Registry.register(LawnBot.AdapterRegistry, coordinator_key, nil)
+        send(parent, :coordinator_ready)
+
+        receive do
+          {:"$gen_cast", message} -> send(parent, {:coordinator_cast, message})
+        end
+      end)
+
+    on_exit(fn -> Process.exit(coordinator, :kill) end)
+    assert_receive :coordinator_ready
+
+    assert {:close, _state} = Worker.handle_disconnect(%{attempt_number: 5}, state())
+    assert_receive {:coordinator_cast, {:refresh_worker_endpoint, 1}}
+  end
+
+  test "does not log unknown frame payloads or headers" do
+    frame = %Frame{
+      method: 2,
+      seq_id: 7,
+      service: 42,
+      headers: Frame.header_list(%{"secret" => "private-header"}),
+      payload: "private-payload"
+    }
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _state} =
+                 Worker.handle_frame({:binary, Frame.encode_frame(frame)}, state())
+      end)
+
+    refute log =~ "private-header"
+    refute log =~ "private-payload"
   end
 end

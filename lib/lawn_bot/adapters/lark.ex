@@ -29,5 +29,6 @@ defmodule LawnBot.Adapters.Lark.Worker do
 
   use LawnBot.Adapters.Lark.BaseWorker,
     open_api_url: "https://open.larksuite.com",
+    coordinator: LawnBot.Adapters.Lark.Coordinator,
     label: "Lark"
 end

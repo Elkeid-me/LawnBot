@@ -9,6 +9,7 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
   defmacro __using__(opts) do
     open_api_url = Keyword.fetch!(opts, :open_api_url)
     label = Keyword.fetch!(opts, :label)
+    coordinator = Macro.expand(Keyword.fetch!(opts, :coordinator), __CALLER__)
 
     api_urls = %{
       messages: "#{open_api_url}/open-apis/im/v1/messages",
@@ -17,7 +18,11 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
     }
 
     # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
-    quote bind_quoted: [label: label, api_urls: Macro.escape(api_urls)] do
+    quote bind_quoted: [
+            label: label,
+            coordinator: coordinator,
+            api_urls: Macro.escape(api_urls)
+          ] do
       use WebSockex
 
       alias :persistent_term, as: PersistentTerm
@@ -31,9 +36,13 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       require Logger
 
       @label label
+      @coordinator_module coordinator
       @api_urls api_urls
       @messages_url @api_urls.messages
       @fragment_ttl_ms 5_000
+      @max_fragment_messages 32
+      @max_fragments_per_message 128
+      @max_fragment_bytes 8_388_608
 
       defstruct [
         :name,
@@ -74,6 +83,7 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       def child_spec(%__MODULE__{} = state) do
         %{
           id: {__MODULE__, state.name, state.index},
+          restart: :transient,
           start: {__MODULE__, :start_link, [state]}
         }
       end
@@ -97,11 +107,14 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
             handle_data_frame(frame, state)
 
           {:ok, frame} ->
-            Logger.debug("#{log_name(state)} ignoring frame #{inspect(frame)}")
+            Logger.debug(
+              "#{log_name(state)} ignoring frame method=#{frame.method} seq_id=#{frame.seq_id}"
+            )
+
             {:ok, state}
 
-          {:error, reason} ->
-            Logger.warning("#{log_name(state)} invalid frame: #{inspect(reason)}")
+          {:error, _reason} ->
+            Logger.warning("#{log_name(state)} invalid frame")
             {:ok, state}
         end
       end
@@ -117,6 +130,8 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
 
       @impl WebSockex
       def handle_info(:ping, state) do
+        state = cleanup_fragments(state)
+
         if stale?(state) do
           Logger.warning(
             "#{log_name(state)} no inbound frame for #{now_ms() - state.last_frame_at}ms, reconnecting"
@@ -140,6 +155,20 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       def handle_disconnect(status, state) do
         state = cancel_ping(%{state | last_frame_at: 0, fragments: %{}})
 
+        if status.attempt_number >= 5 do
+          GenServer.cast(
+            Utils.coordinator_via_tuple(@coordinator_module, state.name),
+            {:refresh_worker_endpoint, state.index}
+          )
+
+          Logger.warning("#{log_name(state)} reconnect budget exhausted; requesting a new endpoint")
+          {:close, state}
+        else
+          reconnect(status, state)
+        end
+      end
+
+      defp reconnect(status, state) do
         delay = LawnBot.Utils.exp_backoff(max(status.attempt_number, 1))
 
         Logger.warning("#{log_name(state)} disconnected, reconnecting in #{delay}ms")
@@ -175,8 +204,8 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       end
 
       defp handle_data_frame(frame, state) do
-        {payload, state} = combine_fragments(frame, state)
         state = cleanup_fragments(state)
+        {payload, state} = combine_fragments(frame, state)
 
         if Frame.get_header(frame, "type") == "event" and is_binary(payload) do
           dispatch(payload, state)
@@ -194,11 +223,11 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
               fn -> process_event(event_payload, state) end
             )
 
-          {:ok, other} ->
-            Logger.warning("#{log_name(state)} ignoring non-object event: #{inspect(other)}")
+          {:ok, _other} ->
+            Logger.warning("#{log_name(state)} ignoring non-object event")
 
-          {:error, reason} ->
-            Logger.warning("#{log_name(state)} invalid event JSON: #{inspect(reason)}")
+          {:error, _reason} ->
+            Logger.warning("#{log_name(state)} invalid event JSON")
         end
 
         :ok
@@ -219,13 +248,13 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       defp safe_handle(handler, event, state) do
         handler.(event)
       rescue
-        exception ->
-          Logger.error("#{log_name(state)} handler failed: " <> Exception.message(exception))
+        _exception ->
+          Logger.error("#{log_name(state)} handler failed")
 
           %Response{action: :ignore}
       catch
-        kind, reason ->
-          Logger.error("#{log_name(state)} handler failed: #{inspect({kind, reason})}")
+        kind, _reason ->
+          Logger.error("#{log_name(state)} handler failed: #{kind}")
 
           %Response{action: :ignore}
       end
@@ -237,7 +266,20 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
             :ok
 
           {:error, reason} ->
-            Logger.warning("#{log_name(state)} failed to send response: " <> inspect(reason))
+            case reason do
+              {:lark_api, status, code, _message} ->
+                Logger.warning(
+                  "#{log_name(state)} failed to send response: HTTP #{status}, #{inspect(code)}"
+                )
+
+              {:unexpected_response, status, _response} ->
+                Logger.warning(
+                  "#{log_name(state)} failed to send response: HTTP #{status}, unexpected response"
+                )
+
+              _error ->
+                Logger.warning("#{log_name(state)} failed to send response")
+            end
         end
       end
 
@@ -292,6 +334,22 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
       end
 
       defp combine_fragment(state, message_id, sum, seq, payload) do
+        cond do
+          sum > @max_fragments_per_message ->
+            Logger.warning("#{log_name(state)} dropping oversized fragmented message")
+            {nil, state}
+
+          not Map.has_key?(state.fragments, message_id) and
+              map_size(state.fragments) >= @max_fragment_messages ->
+            Logger.warning("#{log_name(state)} dropping fragment: reassembly limit reached")
+            {nil, state}
+
+          true ->
+            store_fragment(state, message_id, sum, seq, payload)
+        end
+      end
+
+      defp store_fragment(state, message_id, sum, seq, payload) do
         now = System.monotonic_time(:millisecond)
 
         fragment =
@@ -301,13 +359,24 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
           end
 
         parts = Map.put(fragment.parts, seq, payload)
+        total_bytes = Enum.reduce(parts, 0, fn {_index, part}, total -> total + byte_size(part) end)
 
-        if Enum.all?(0..(sum - 1), &Map.has_key?(parts, &1)) do
-          data = Enum.map_join(0..(sum - 1), fn index -> parts[index] end)
-          {data, %{state | fragments: Map.delete(state.fragments, message_id)}}
+        cached_bytes =
+          fragment_bytes(state.fragments) -
+            fragment_bytes(Map.get(state.fragments, message_id)) +
+            total_bytes
+
+        if cached_bytes > @max_fragment_bytes do
+          Logger.warning("#{log_name(state)} dropping fragments: reassembly byte limit reached")
+          {nil, %{state | fragments: Map.delete(state.fragments, message_id)}}
         else
-          fragment = %{fragment | parts: parts, updated_at: now}
-          {nil, %{state | fragments: Map.put(state.fragments, message_id, fragment)}}
+          if Enum.all?(0..(sum - 1), &Map.has_key?(parts, &1)) do
+            data = Enum.map_join(0..(sum - 1), fn index -> parts[index] end)
+            {data, %{state | fragments: Map.delete(state.fragments, message_id)}}
+          else
+            fragment = %{fragment | parts: parts, updated_at: now}
+            {nil, %{state | fragments: Map.put(state.fragments, message_id, fragment)}}
+          end
         end
       end
 
@@ -320,6 +389,19 @@ defmodule LawnBot.Adapters.Lark.BaseWorker do
           end)
 
         %{state | fragments: fragments}
+      end
+
+      defp fragment_bytes(nil), do: 0
+
+      defp fragment_bytes(%{parts: parts}) when is_map(parts) do
+        Enum.reduce(parts, 0, fn {_index, part}, bytes -> bytes + byte_size(part) end)
+      end
+
+      defp fragment_bytes(fragments) when is_map(fragments) do
+        Enum.reduce(fragments, 0, fn
+          {_message_id, fragment}, total ->
+            total + fragment_bytes(fragment)
+        end)
       end
 
       defp schedule_ping(state) do

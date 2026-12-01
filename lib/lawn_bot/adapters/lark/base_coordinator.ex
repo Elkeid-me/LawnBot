@@ -69,6 +69,22 @@ defmodule LawnBot.Adapters.Lark.BaseCoordinator do
       @impl GenServer
       def handle_info(:bootstrap, state), do: bootstrap(state)
       def handle_info(:refresh_token, state), do: refresh_token(state)
+
+      def handle_info({:retry_worker_endpoint, index, attempt}, state) do
+        {:noreply, refresh_worker_endpoint(state, index, attempt)}
+      end
+
+      @impl GenServer
+      def handle_cast({:refresh_worker_endpoint, index}, state) do
+        {:noreply, refresh_worker_endpoint(state, index, 1)}
+      end
+
+      def handle_cast(_message, state), do: {:noreply, state}
+
+      def handle_info({:refresh_worker_endpoint, index}, state) do
+        {:noreply, refresh_worker_endpoint(state, index, 1)}
+      end
+
       def handle_info(_message, state), do: {:noreply, state}
 
       defp bootstrap(state) do
@@ -166,23 +182,62 @@ defmodule LawnBot.Adapters.Lark.BaseCoordinator do
             :ok
 
           {:error, reason} ->
-            Logger.error(
-              "Failed to start #{Utils.worker_name(@label, name, index)}: #{inspect(reason)}"
-            )
+            Logger.error("Failed to start #{Utils.worker_name(@label, name, index)}")
 
             {:error, reason}
         end
+      end
+
+      defp refresh_worker_endpoint(state, index, attempt) do
+        %{name: name} = state
+
+        case API.fetch_ws_endpoint(@ws_endpoint_url, name) do
+          {:ok, endpoint} ->
+            supervisor = Utils.worker_supervisor_via_tuple(@worker_module, name)
+
+            with [{pid, _value}] <-
+                   Registry.lookup(
+                     LawnBot.AdapterRegistry,
+                     {@worker_module, {name, index}}
+                   ),
+                 :ok <- DynamicSupervisor.terminate_child(supervisor, pid),
+                 :ok <- start_worker(name, index, endpoint) do
+              state
+            else
+              [] ->
+                case start_worker(name, index, endpoint) do
+                  :ok -> state
+                  {:error, error} -> retry_worker_endpoint(state, index, attempt, error)
+                end
+
+              {:error, error} ->
+                retry_worker_endpoint(state, index, attempt, error)
+
+              other ->
+                retry_worker_endpoint(state, index, attempt, other)
+            end
+
+          {:error, error} ->
+            retry_worker_endpoint(state, index, attempt, error)
+        end
+      end
+
+      defp retry_worker_endpoint(state, index, attempt, error) do
+        log_failure("Failed to refresh worker endpoint for", state.name, error)
+        delay = LawnBot.Utils.exp_backoff(attempt)
+        Process.send_after(self(), {:retry_worker_endpoint, index, attempt + 1}, delay)
+        state
       end
 
       defp log_failure(prefix, name, error) do
         bot_name = Utils.bot_name(@label, name)
 
         case error do
-          {:lark_api, http_status, code, message} ->
-            Logger.error("#{prefix} #{bot_name}: HTTP #{http_status}, #{inspect(code)}, #{message}")
+          {:lark_api, http_status, code, _message} ->
+            Logger.error("#{prefix} #{bot_name}: HTTP #{http_status}, #{inspect(code)}")
 
-          {:unexpected_response, http_status, response} ->
-            Logger.error("#{prefix} #{bot_name}: HTTP #{http_status}, #{inspect(response)}")
+          {:unexpected_response, http_status, _response} ->
+            Logger.error("#{prefix} #{bot_name}: HTTP #{http_status}, unexpected response")
 
           {:invalid_field_type, message} ->
             Logger.error("#{prefix} #{bot_name}: invalid_field_type: #{message}")
@@ -190,8 +245,8 @@ defmodule LawnBot.Adapters.Lark.BaseCoordinator do
           message when is_binary(message) ->
             Logger.error("#{prefix} #{bot_name}: #{message}")
 
-          other ->
-            Logger.error("#{prefix} #{bot_name}: #{inspect(other)}")
+          _other ->
+            Logger.error("#{prefix} #{bot_name}: unexpected error")
         end
       end
     end

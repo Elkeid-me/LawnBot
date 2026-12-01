@@ -118,6 +118,61 @@ defmodule LawnBot.Adapters.Lark.BaseCoordinatorTest do
     Process.cancel_timer(updated.refresh_ref)
   end
 
+  test "replaces a disconnected worker with one using a newly fetched endpoint" do
+    start_registry()
+
+    start_supervised!(
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: Utils.worker_supervisor_via_tuple(Worker, @bot)}
+    )
+
+    supervisor = Utils.worker_supervisor_via_tuple(Worker, @bot)
+
+    old_state = %Worker{
+      name: @bot,
+      index: 1,
+      url: "ws://127.0.0.1:1/old?service_id=42",
+      service_id: 42,
+      ping_interval: 120_000
+    }
+
+    assert {:ok, old_pid} = DynamicSupervisor.start_child(supervisor, {Worker, old_state})
+    endpoint_requests = :counters.new(1, [])
+
+    Process.put({TestReqStub, @endpoint_path}, fn _request ->
+      :counters.add(endpoint_requests, 1, 1)
+
+      Req.Response.new(
+        status: 200,
+        body: %{
+          "code" => 0,
+          "data" => %{
+            "URL" => "ws://127.0.0.1:1/new?service_id=99",
+            "ClientConfig" => %{"PingInterval" => 120}
+          }
+        }
+      )
+    end)
+
+    assert {:noreply, _state} =
+             Coordinator.handle_cast({:refresh_worker_endpoint, 1}, state())
+
+    assert :counters.get(endpoint_requests, 1) == 1
+
+    assert [{new_pid, _value}] =
+             Registry.lookup(LawnBot.AdapterRegistry, {Worker, {@bot, 1}})
+
+    refute new_pid == old_pid
+    refute Process.alive?(old_pid)
+
+    assert %Worker{
+             url: "ws://127.0.0.1:1/new?service_id=99",
+             service_id: 99
+           } = :sys.get_state(new_pid)
+
+    assert %{active: 1} = DynamicSupervisor.count_children(supervisor)
+  end
+
   test "refreshes and stores the tenant access token" do
     stub(@token_path, %{"code" => 0, "access_token" => "t-new-token", "expires_in" => 7200})
 

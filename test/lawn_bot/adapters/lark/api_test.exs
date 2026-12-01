@@ -5,6 +5,7 @@ defmodule LawnBot.Adapters.Lark.APITest do
   alias LawnBot.Adapters.Lark.API
   alias LawnBot.Response
   alias LawnBot.TestReqStub
+  alias LawnBot.TokenStore
 
   @moduletag capture_log: true
 
@@ -17,6 +18,9 @@ defmodule LawnBot.Adapters.Lark.APITest do
   @files_path "/open-apis/im/v1/files"
 
   setup do
+    ensure_token_store()
+    TokenStore.put(@bot, "t-token")
+
     :persistent_term.put({@bot, :app_id}, "cli-app")
     :persistent_term.put({@bot, :app_secret}, "secret")
     :persistent_term.put({@bot, :permissions}, [])
@@ -36,6 +40,13 @@ defmodule LawnBot.Adapters.Lark.APITest do
     end)
 
     :ok
+  end
+
+  defp ensure_token_store do
+    case :ets.whereis(:auth_tokens) do
+      :undefined -> TokenStore.new()
+      _table -> :ok
+    end
   end
 
   defp stub(path, %Req.Response{} = response) do
@@ -216,6 +227,127 @@ defmodule LawnBot.Adapters.Lark.APITest do
   end
 
   describe "send_response/4" do
+    test "retries once with the latest token after an unauthorized response" do
+      TokenStore.put(@bot, "t-expired-token")
+
+      stub(@messages_path, fn request ->
+        attempt = Process.get(:send_attempt, 0)
+        Process.put(:send_attempt, attempt + 1)
+
+        case attempt do
+          0 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-expired-token"]
+            TokenStore.put(@bot, "t-current-token")
+            response(%{"code" => 999_916}, 401)
+
+          1 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-current-token"]
+            response(%{"code" => 0})
+
+          _extra ->
+            response(%{"code" => 500}, 500)
+        end
+      end)
+
+      reply = %Response{
+        action: :new_message,
+        session_id: "oc-chat",
+        session_type: :group,
+        text: "hello"
+      }
+
+      assert :ok = API.send_response(Feishu.api_urls(), @bot, "t-expired-token", reply)
+      assert Process.get(:send_attempt) == 2
+    end
+
+    test "retries an unauthorized attachment upload with the latest token" do
+      stub(@files_path, fn request ->
+        attempt = Process.get(:upload_attempt, 0)
+        Process.put(:upload_attempt, attempt + 1)
+
+        case attempt do
+          0 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-token"]
+            TokenStore.put(@bot, "t-upload-token")
+            response(%{"code" => 999_916}, 401)
+
+          1 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-upload-token"]
+            response(%{"code" => 0, "data" => %{"file_key" => "file-key"}})
+
+          _extra ->
+            response(%{"code" => 500}, 500)
+        end
+      end)
+
+      stub(@messages_path, fn request ->
+        assert Req.Request.get_header(request, "authorization") == ["Bearer t-upload-token"]
+        response(%{"code" => 0})
+      end)
+
+      reply = %Response{
+        action: :new_message,
+        session_id: "oc-chat",
+        session_type: :group,
+        attachment: {:binary, "attachment-data"}
+      }
+
+      assert :ok = API.send_response(Feishu.api_urls(), @bot, "t-token", reply)
+      assert Process.get(:upload_attempt) == 2
+    end
+
+    test "retries an unauthorized message resource download with the latest token" do
+      resource_path = "/open-apis/im/v1/messages/om-image/resources/img-key"
+      TokenStore.put(@bot, "t-expired-token")
+
+      stub(resource_path, fn request ->
+        attempt = Process.get(:resource_attempt, 0)
+        Process.put(:resource_attempt, attempt + 1)
+
+        case attempt do
+          0 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-expired-token"]
+            TokenStore.put(@bot, "t-resource-token")
+            response(%{"code" => 999_916}, 401)
+
+          1 ->
+            assert Req.Request.get_header(request, "authorization") == ["Bearer t-resource-token"]
+
+            Req.Response.new(
+              status: 200,
+              body: "image-data",
+              headers: %{"content-type" => ["image/png"]}
+            )
+
+          _extra ->
+            response(%{"code" => 500}, 500)
+        end
+      end)
+
+      stub(@images_path, fn request ->
+        assert Req.Request.get_header(request, "authorization") == ["Bearer t-resource-token"]
+        response(%{"code" => 0, "data" => %{"image_key" => "copied-image"}})
+      end)
+
+      stub("/open-apis/im/v1/messages/om-image/reply", fn request ->
+        assert Req.Request.get_header(request, "authorization") == ["Bearer t-resource-token"]
+        response(%{"code" => 0})
+      end)
+
+      reply = %Response{
+        action: :reply,
+        session_id: "oc-chat",
+        session_type: :group,
+        reply_message_id: "om-image",
+        attachment: %LawnBot.Attachment{
+          url: Feishu.message_resource_url("om-image", "img-key", "image")
+        }
+      }
+
+      assert :ok = API.send_response(Feishu.api_urls(), @bot, "t-expired-token", reply)
+      assert Process.get(:resource_attempt) == 2
+    end
+
     test "sends a new text message to a chat" do
       stub(@messages_path, fn request ->
         assert URI.decode_query(request.url.query) == %{"receive_id_type" => "chat_id"}

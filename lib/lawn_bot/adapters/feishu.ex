@@ -29,5 +29,6 @@ defmodule LawnBot.Adapters.Feishu.Worker do
 
   use LawnBot.Adapters.Lark.BaseWorker,
     open_api_url: "https://open.feishu.cn",
+    coordinator: LawnBot.Adapters.Feishu.Coordinator,
     label: "Feishu"
 end

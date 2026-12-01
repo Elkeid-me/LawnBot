@@ -4,6 +4,7 @@ defmodule LawnBot.Adapters.Lark.API do
   alias :persistent_term, as: PersistentTerm
   alias LawnBot.Attachment
   alias LawnBot.Response
+  alias LawnBot.TokenStore
   alias LawnBot.Utils
 
   @image_extensions ~w(.png .jpg .jpeg .gif .webp .bmp)
@@ -204,17 +205,19 @@ defmodule LawnBot.Adapters.Lark.API do
 
   defp resolve_attachment(_urls, _name, _token, _attachment), do: {:error, "unsupported attachment"}
 
-  defp fetch_remote(url, urls, name, token) do
+  defp fetch_remote(url, urls, name, _token) do
     # Message resources live behind the OpenAPI and require the tenant token;
     # other URLs are public and must not receive it.
-    options =
+    response =
       if String.starts_with?(url, urls.messages <> "/") do
-        [finch: finch(name), headers: auth_header(token)]
+        authorized_request(name, fn token ->
+          Req.get(url, finch: finch(name), headers: auth_header(token))
+        end)
       else
-        [finch: finch(name)]
+        Req.get(url, finch: finch(name))
       end
 
-    case Req.get(url, options) do
+    case response do
       {:ok, %Req.Response{status: 200, body: body} = response} when is_binary(body) ->
         {:ok,
          %{
@@ -298,7 +301,18 @@ defmodule LawnBot.Adapters.Lark.API do
   end
 
   defp request(method, url, options) do
-    case Req.request([method: method, url: url] ++ options) do
+    authorized? = has_authorization?(options)
+    name = options |> Keyword.get(:finch, []) |> Keyword.get(:pool_tag)
+
+    request_fun = fn token ->
+      options = if authorized?, do: put_authorization(options, token), else: options
+      Req.request([method: method, url: url] ++ options)
+    end
+
+    result =
+      if authorized?, do: authorized_request(name, request_fun), else: request_fun.(nil)
+
+    case result do
       {:ok, %Req.Response{status: status, body: %{"code" => 0} = body}}
       when status in 200..299 ->
         {:ok, body}
@@ -315,6 +329,32 @@ defmodule LawnBot.Adapters.Lark.API do
       {:error, exception} ->
         {:error, Exception.message(exception)}
     end
+  end
+
+  defp authorized_request(name, request_fun) do
+    case request_fun.(TokenStore.get(name)) do
+      {:ok, %Req.Response{status: 401}} ->
+        request_fun.(TokenStore.get(name))
+
+      response ->
+        response
+    end
+  end
+
+  defp has_authorization?(options) do
+    options
+    |> Keyword.get(:headers, %{})
+    |> Enum.any?(fn {key, _value} -> String.downcase(to_string(key)) == "authorization" end)
+  end
+
+  defp put_authorization(options, token) do
+    headers =
+      options
+      |> Keyword.get(:headers, %{})
+      |> Map.new()
+      |> Map.put("authorization", "Bearer #{token}")
+
+    Keyword.put(options, :headers, headers)
   end
 
   defp error_message(body) do
