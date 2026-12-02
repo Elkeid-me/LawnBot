@@ -7,7 +7,7 @@ config :lawn_bot,
         app_id: System.get_env("QQ_APP_ID", ""),
         client_secret: System.get_env("QQ_CLIENT_SECRET", ""),
         name: :LawnBot,
-        handler: LawnBot.ExampleHandler
+        handler: [LawnBot.ExampleHandler]
       ]
     ]
     # feishu: [
@@ -15,7 +15,7 @@ config :lawn_bot,
     #     app_id: System.get_env("FEISHU_APP_ID", ""),
     #     app_secret: System.get_env("FEISHU_APP_SECRET", ""),
     #     name: :LawnBotFeishu,
-    #     handler: LawnBot.ExampleHandler,
+    #     handler: [LawnBot.ExampleHandler],
     #     permissions: ["im:message", "im:resource"],
     #     workers: 1
     #   ]
@@ -25,7 +25,7 @@ config :lawn_bot,
     #     app_id: System.get_env("LARK_APP_ID", ""),
     #     app_secret: System.get_env("LARK_APP_SECRET", ""),
     #     name: :LawnBotLark,
-    #     handler: LawnBot.ExampleHandler,
+    #     handler: [LawnBot.ExampleHandler],
     #     permissions: ["im:message", "im:resource"],
     #     workers: 1
     #   ]

@@ -12,10 +12,13 @@ defmodule LawnBot.Utils do
 
   ## Examples
 
-      iex> LawnBot.Utils("Hello")
+      iex> LawnBot.Utils.check_empty_string("Hello")
       {:ok, "Hello"}
 
-      iex> LawnBot.Utils("")
+      iex> LawnBot.Utils.check_empty_string("")
+      {:error, "must be a non-empty string"}
+
+      iex> LawnBot.Utils.check_empty_string(114514)
       {:error, "must be a non-empty string"}
   """
   @spec check_empty_string(term()) :: {:ok, String.t()} | {:error, String.t()}
@@ -33,8 +36,8 @@ defmodule LawnBot.Utils do
       iex> LawnBot.Utils.check_pos_int("10")
       {:ok, 10}
 
-      iex> LawnBot.Utils.check_non_neg_int(0)
-      {:ok, "must be a positive integer"}
+      iex> LawnBot.Utils.check_pos_int(0)
+      {:error, "must be a positive integer"}
 
       iex> LawnBot.Utils.check_pos_int(-1)
       {:error, "must be a positive integer"}
@@ -98,23 +101,23 @@ defmodule LawnBot.Utils do
 
   ## Examples
 
-      iex> LawnBot.Utils.exp_backoff(1)
-      1000..2000
+      iex> LawnBot.Utils.exp_backoff(1) in 1000..2000
+      true
 
-      iex> LawnBot.Utils.exp_backoff(2)
-      2000..3000
+      iex> LawnBot.Utils.exp_backoff(2) in 2000..3000
+      true
 
-      iex> LawnBot.Utils.exp_backoff(3)
-      4000..5000
+      iex> LawnBot.Utils.exp_backoff(3) in 4000..5000
+      true
 
-      iex> LawnBot.Utils.exp_backoff(4)
-      8000..9000
+      iex> LawnBot.Utils.exp_backoff(4) in 8000..9000
+      true
 
-      iex> LawnBot.Utils.exp_backoff(5)
-      16000..17000
+      iex> LawnBot.Utils.exp_backoff(5) in 16000..17000
+      true
 
-      iex> LawnBot.Utils.exp_backoff(6)
-      32000..33000
+      iex> LawnBot.Utils.exp_backoff(6) in 32000..33000
+      true
 
       iex> LawnBot.Utils.exp_backoff(7)
       64000

@@ -62,7 +62,7 @@ defmodule LawnBot.ApplicationTest do
     assert is_pid(Process.whereis(LawnBot.AdapterRegistry))
     assert is_pid(Process.whereis(LawnBot.Finch))
     assert is_pid(Process.whereis(LawnBot.AdapterSupervisor))
-    assert :ets.whereis(:auth_tokens) != :undefined
+    assert :ets.whereis(LawnBot.TokenStore.table_name()) != :undefined
     assert %{active: 0} = DynamicSupervisor.count_children(LawnBot.AdapterSupervisor)
 
     assert :ok = Supervisor.stop(supervisor)
@@ -127,7 +127,7 @@ defmodule LawnBot.ApplicationTest do
 
     first = [app_id: "app-1", client_secret: "secret-1", name: :RestoredFirst]
     second = [app_id: "app-2", client_secret: "secret-2", name: :RestoredSecond]
-    invalid = [app_id: "app-3", client_secret: "secret-3", name: :InvalidThird, unknown: true]
+    invalid = [app_id: "app-3", client_secret: "secret-3", name: :InvalidThird, invalid: true]
     Elixir.Application.put_env(:lawn_bot, :gateways, qq: [first, invalid, second])
 
     log =

@@ -19,9 +19,9 @@ defmodule LawnBot.TokenStore do
 
   The table is public and named so adapter processes can read and refresh tokens concurrently.
 
-  Returns the existing or newly created ETS table.
+  Returns the existing or newly created ETS table name.
   """
-  @spec new() :: ETS.table()
+  @spec new() :: atom()
   def new do
     case ETS.whereis(@table_name) do
       :undefined -> ETS.new(@table_name, [:set, :public, :named_table, read_concurrency: true])
@@ -40,4 +40,16 @@ defmodule LawnBot.TokenStore do
   """
   @spec get(adapter()) :: String.t()
   def get(name), do: ETS.lookup_element(@table_name, name, 2)
+
+  if Mix.env() != :prod do
+    @doc """
+    Returns the ETS table name for testing purposes.
+
+    > #### Warning {: .warning}
+    >
+    > This function is **NOT** available in the production environment.
+    """
+    @spec table_name() :: atom()
+    def table_name, do: @table_name
+  end
 end

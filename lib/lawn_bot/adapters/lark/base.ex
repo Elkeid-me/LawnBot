@@ -128,10 +128,12 @@ defmodule LawnBot.Adapters.Lark.Base do
                           doc: "Adapter instance name, used to distinguish different bots."
                         ],
                         handler: [
-                          type: :atom,
+                          type: {:list, :atom},
                           required: false,
-                          default: LawnBot.ExampleHandler,
-                          doc: "Event handler, a module implementing `LawnBot.Handler`."
+                          default: [LawnBot.ExampleHandler],
+                          doc:
+                            "Event handlers, a list of modules implementing `LawnBot.Handler`. " <>
+                              "Earlier modules take precedence."
                         ],
                         permissions: [
                           type: {:list, :string},
@@ -209,10 +211,10 @@ defmodule LawnBot.Adapters.Lark.Base do
       end
 
       defp store_configs(opts, name) do
-        handler = Keyword.fetch!(opts, :handler)
+        handlers = Keyword.fetch!(opts, :handler)
 
         PersistentTerm.put(name, fn event ->
-          apply(handler, :handle_event, [event])
+          LawnBot.Handler.handle_event(handlers, event)
         end)
 
         Enum.each([:app_id, :app_secret], fn key ->

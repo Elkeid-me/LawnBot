@@ -12,7 +12,32 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
   @bot :CoordinatorTestBot
   @token_path "/app/getAppAccessToken"
   @gateway_path "/gateway/bot"
-  @persistent_keys [:app_id, :client_secret, :workers]
+  @panels_path "/v2/panels"
+  @persistent_keys [:app_id, :client_secret, :workers, :handlers]
+
+  defmodule CommandHandler do
+    @moduledoc false
+    use LawnBot.Handler
+
+    @impl LawnBot.Handler
+    def handle_event(_event), do: %Response{action: :ignore}
+
+    @impl LawnBot.Handler
+    def command, do: %{name: "echo", description: "Echo a message"}
+  end
+
+  defmodule LongCommandHandler do
+    @moduledoc false
+    use LawnBot.Handler
+
+    @impl LawnBot.Handler
+    def handle_event(_event), do: %Response{action: :ignore}
+
+    @impl LawnBot.Handler
+    def command do
+      %{name: "a-command-name-over-14", description: String.duplicate("d", 31)}
+    end
+  end
 
   setup do
     ensure_token_store()
@@ -38,7 +63,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
   end
 
   defp ensure_token_store do
-    case :ets.whereis(:auth_tokens) do
+    case :ets.whereis(TokenStore.table_name()) do
       :undefined -> TokenStore.new()
       _table -> :ok
     end
@@ -61,6 +86,14 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
       status: 200,
       body: %{"access_token" => access_token, "expires_in" => expires_in}
     )
+  end
+
+  defp drain_messages(acc \\ []) do
+    receive do
+      message -> drain_messages([message | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   test "creates a child spec keyed by module" do
@@ -267,6 +300,239 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
       assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
       assert updated.attempt_number == 1
       assert updated.refresh_ref == nil
+    end
+  end
+
+  describe "command panels" do
+    setup do
+      :persistent_term.put({@bot, :handlers}, [CommandHandler])
+      :ok
+    end
+
+    test "replaces global panels with commands from the handlers" do
+      test_pid = self()
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub_with(@panels_path, fn request ->
+        send(test_pid, {:panel_request, request})
+
+        case request.method do
+          :get ->
+            scope = request.url.query |> URI.decode_query() |> Map.fetch!("scope")
+
+            records =
+              case scope do
+                "c2c" ->
+                  [
+                    %{"panel_id" => "p_c2c_global", "target_type" => "all"},
+                    %{"panel_id" => "p_c2c_specific", "target_type" => "specific"}
+                  ]
+
+                "group" ->
+                  [%{"panel_id" => "p_group_global", "target_type" => "all"}]
+              end
+
+            Req.Response.new(
+              status: 200,
+              body: %{"records" => records, "next_cursor" => "", "is_end" => true}
+            )
+
+          :post ->
+            Req.Response.new(status: 200, body: %{"panel_id" => "p_new"})
+        end
+      end)
+
+      for panel_id <- ["p_c2c_global", "p_group_global", "p_c2c_specific"] do
+        stub_with("#{@panels_path}/#{panel_id}", fn request ->
+          send(test_pid, {:panel_delete, request})
+          Req.Response.new(status: 200, body: %{})
+        end)
+      end
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+      assert updated.attempt_number == 1
+
+      messages = drain_messages()
+      panel_requests = for {:panel_request, request} <- messages, do: request
+      deletes = for {:panel_delete, request} <- messages, do: request.url.path
+
+      queries =
+        for %Req.Request{method: :get} = request <- panel_requests,
+            do: URI.decode_query(request.url.query)
+
+      assert Enum.sort_by(queries, & &1["scope"]) == [
+               %{"scope" => "c2c", "limit" => "50"},
+               %{"scope" => "group", "limit" => "50"}
+             ]
+
+      posts =
+        for %Req.Request{method: :post} = request <- panel_requests,
+            do: request.body |> IO.iodata_to_binary() |> JSON.decode!()
+
+      assert Enum.sort_by(posts, & &1["scope"]) == [
+               %{
+                 "scope" => "c2c",
+                 "target_type" => "all",
+                 "panel" => %{
+                   "items" => [
+                     %{"type" => "command", "name" => "echo", "desc" => "Echo a message"}
+                   ]
+                 }
+               },
+               %{
+                 "scope" => "group",
+                 "target_type" => "all",
+                 "panel" => %{
+                   "items" => [
+                     %{"type" => "command", "name" => "echo", "desc" => "Echo a message"}
+                   ]
+                 }
+               }
+             ]
+
+      assert Enum.sort(deletes) == ["/v2/panels/p_c2c_global", "/v2/panels/p_group_global"]
+
+      for request <- panel_requests do
+        assert Req.Request.get_header(request, "authorization") == ["QQBot access-token"]
+      end
+    end
+
+    test "creates panels when the API omits the record list" do
+      test_pid = self()
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub_with(@panels_path, fn request ->
+        send(test_pid, {:panel_request, request})
+
+        case request.method do
+          :get ->
+            Req.Response.new(status: 200, body: %{"is_end" => true})
+
+          :post ->
+            Req.Response.new(status: 200, body: %{"panel_id" => "p_new"})
+        end
+      end)
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+      assert updated.attempt_number == 1
+
+      messages = drain_messages()
+      refute Enum.any?(messages, &match?({:panel_delete, _}, &1))
+
+      posts =
+        for {:panel_request, %Req.Request{method: :post} = request} <- messages do
+          request.body |> IO.iodata_to_binary() |> JSON.decode!()
+        end
+
+      assert posts |> Enum.map(& &1["scope"]) |> Enum.sort() == ["c2c", "group"]
+    end
+
+    test "ignores commands that exceed the panel limits" do
+      :persistent_term.put({@bot, :handlers}, [LongCommandHandler])
+      test_pid = self()
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub_with(@panels_path, fn request ->
+        send(test_pid, {:panel_request, request})
+        Req.Response.new(status: 200, body: %{"panel_id" => "p_new"})
+      end)
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, _updated} = Coordinator.handle_continue(:bootstrap, state())
+        end)
+
+      assert log =~ "Ignoring command \"a-command-name-over-14\""
+      assert log =~ "name 22/14"
+      assert log =~ "description 31/30"
+      refute_received {:panel_request, _}
+    end
+
+    test "registers only commands within the panel limits" do
+      :persistent_term.put({@bot, :handlers}, [LongCommandHandler, CommandHandler])
+      test_pid = self()
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub_with(@panels_path, fn request ->
+        send(test_pid, {:panel_request, request})
+
+        case request.method do
+          :get ->
+            Req.Response.new(status: 200, body: %{"is_end" => true})
+
+          :post ->
+            Req.Response.new(status: 200, body: %{"panel_id" => "p_new"})
+        end
+      end)
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, _updated} = Coordinator.handle_continue(:bootstrap, state())
+        end)
+
+      assert log =~ "Ignoring command \"a-command-name-over-14\""
+
+      posts =
+        for {:panel_request, %Req.Request{method: :post} = request} <- drain_messages() do
+          request.body |> IO.iodata_to_binary() |> JSON.decode!()
+        end
+
+      items = for post <- posts, item <- post["panel"]["items"], do: item["name"]
+
+      assert Enum.sort(items) == ["echo", "echo"]
+    end
+
+    test "skips registration when handlers do not define commands" do
+      :persistent_term.put({@bot, :handlers}, [LawnBot.ExampleHandler])
+
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+      assert updated.attempt_number == 1
+      refute_received {:panel_request, _}
+      refute_received {:panel_delete, _}
+    end
+
+    test "continues bootstrapping when the panel API fails" do
+      stub(@token_path, token_response("access-token", 7_200))
+
+      stub(
+        @panels_path,
+        Req.Response.new(status: 400, body: %{"code" => 40_030_001, "message" => "bad request"})
+      )
+
+      stub(
+        @gateway_path,
+        Req.Response.new(status: 401, body: %{"code" => 11_244, "message" => "unauthorized"})
+      )
+
+      assert {:noreply, updated} = Coordinator.handle_continue(:bootstrap, state())
+      assert updated.attempt_number == 1
     end
   end
 end

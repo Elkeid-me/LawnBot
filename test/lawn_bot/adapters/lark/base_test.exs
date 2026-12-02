@@ -57,7 +57,7 @@ defmodule LawnBot.Adapters.Lark.BaseTest do
     assert options[:app_id] == "cli-app"
     assert options[:app_secret] == "secret"
     assert options[:name] == @bot
-    assert options[:handler] == LawnBot.ExampleHandler
+    assert options[:handler] == [LawnBot.ExampleHandler]
     assert options[:permissions] == ["im:message", "im:resource"]
     assert options[:workers] == 1
   end
@@ -240,7 +240,7 @@ defmodule LawnBot.Adapters.Lark.BaseTest do
   end
 
   defp ensure_token_store do
-    case :ets.whereis(:auth_tokens) do
+    case :ets.whereis(TokenStore.table_name()) do
       :undefined -> TokenStore.new()
       _table -> :ok
     end

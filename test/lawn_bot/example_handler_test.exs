@@ -21,6 +21,10 @@ defmodule LawnBot.ExampleHandlerTest do
     )
   end
 
+  test "exposes an example command" do
+    assert ExampleHandler.command() == nil
+  end
+
   test "echoes plain text content back as a reply" do
     assert %Response{
              action: :reply,

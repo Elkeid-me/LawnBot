@@ -14,7 +14,7 @@ defmodule LawnBot.Adapters.QQTest do
       assert options[:app_id] == "app"
       assert options[:client_secret] == "secret"
       assert options[:name] == :TestBot
-      assert options[:handler] == LawnBot.ExampleHandler
+      assert options[:handler] == [LawnBot.ExampleHandler]
       assert options[:os] == to_string(elem(:os.type(), 1))
       assert options[:browser] == "LawnBot"
       assert options[:device] == "LawnBot"
@@ -25,7 +25,7 @@ defmodule LawnBot.Adapters.QQTest do
     test "keeps explicitly configured values" do
       options =
         Keyword.merge(@valid_options,
-          handler: LawnBot.ExampleHandler,
+          handler: [LawnBot.ExampleHandler],
           os: "linux",
           browser: "browser",
           device: "device",
@@ -92,7 +92,7 @@ defmodule LawnBot.Adapters.QQTest do
       app_id: "app",
       client_secret: "secret",
       name: :QQInitTestBot,
-      handler: LawnBot.ExampleHandler,
+      handler: [LawnBot.ExampleHandler],
       permissions: [:guilds, :group_and_c2c],
       workers: 2
     ]
@@ -103,7 +103,16 @@ defmodule LawnBot.Adapters.QQTest do
       end
 
       on_exit(fn ->
-        for key <- [:app_id, :client_secret, :workers, :os, :browser, :device, :permissions] do
+        for key <- [
+              :app_id,
+              :client_secret,
+              :workers,
+              :os,
+              :browser,
+              :device,
+              :permissions,
+              :handlers
+            ] do
           :persistent_term.erase({:QQInitTestBot, key})
         end
 
@@ -127,6 +136,7 @@ defmodule LawnBot.Adapters.QQTest do
       assert :persistent_term.get({:QQInitTestBot, :os}) == to_string(elem(:os.type(), 1))
       assert :persistent_term.get({:QQInitTestBot, :browser}) == "LawnBot"
       assert :persistent_term.get({:QQInitTestBot, :device}) == "LawnBot"
+      assert :persistent_term.get({:QQInitTestBot, :handlers}) == [LawnBot.ExampleHandler]
 
       # :guilds | :group_and_c2c
       assert :persistent_term.get({:QQInitTestBot, :permissions}) == 33_554_433

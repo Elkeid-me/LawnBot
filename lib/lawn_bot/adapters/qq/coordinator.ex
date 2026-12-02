@@ -14,6 +14,9 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
   require Logger
 
   @token_refresh_margin 30
+  @panel_scopes ["c2c", "group"]
+  @panel_name_limit 14
+  @panel_description_limit 30
 
   @type state() :: %{
           name: atom(),
@@ -69,30 +72,115 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
 
   @spec bootstrap(state()) :: {:noreply, state()} | {:noreply, state(), :hibernate}
   defp bootstrap(state) do
+    case API.fetch_access_token(state.name) do
+      {:ok, auth} ->
+        TokenStore.put(state.name, auth.access_token)
+        register_command_panels(state.name)
+        bootstrap_gateway(state, auth)
+
+      {:error, error} ->
+        retry_bootstrap(state, error)
+    end
+  end
+
+  @spec bootstrap_gateway(state(), map()) ::
+          {:noreply, state()} | {:noreply, state(), :hibernate}
+  defp bootstrap_gateway(state, auth) do
     name = state.name
 
-    with {:ok, auth} <- API.fetch_access_token(state.name),
-         {:ok, gateway} <- API.fetch_gateway(state.name, auth.access_token) do
-      %{url: url, max_concurrency: max_concurrency, remaining: remaining} = gateway
-      workers = PersistentTerm.get({name, :workers})
+    case API.fetch_gateway(name, auth.access_token) do
+      {:ok, gateway} ->
+        %{url: url, max_concurrency: max_concurrency, remaining: remaining} = gateway
+        workers = PersistentTerm.get({name, :workers})
 
-      if remaining < workers,
-        do: Logger.warning("Available sessions (#{remaining}) is lower than workers=#{workers}.")
+        if remaining < workers,
+          do: Logger.warning("Available sessions (#{remaining}) is lower than workers=#{workers}.")
 
-      TokenStore.put(name, auth.access_token)
-      PersistentTerm.put({name, :gateway_url}, url)
-      PersistentTerm.put({name, :max_concurrency}, max_concurrency)
-      state = state |> schedule_token_refresh(auth.expires_in) |> Map.put(:attempt_number, 0)
-      start_workers(name)
-      {:noreply, state, :hibernate}
+        PersistentTerm.put({name, :gateway_url}, url)
+        PersistentTerm.put({name, :max_concurrency}, max_concurrency)
+        state = state |> schedule_token_refresh(auth.expires_in) |> Map.put(:attempt_number, 0)
+        start_workers(name)
+        {:noreply, state, :hibernate}
+
+      {:error, error} ->
+        retry_bootstrap(state, error)
+    end
+  end
+
+  @spec retry_bootstrap(state(), term()) :: {:noreply, state()}
+  defp retry_bootstrap(state, error) do
+    log_failure("Failed to bootstrap", state.name, error)
+    state = %{state | attempt_number: state.attempt_number + 1}
+    delay = LawnBot.Utils.exp_backoff(state.attempt_number)
+    Process.send_after(self(), :bootstrap, delay)
+    {:noreply, state}
+  end
+
+  @spec register_command_panels(atom()) :: :ok
+  defp register_command_panels(name) do
+    handlers = PersistentTerm.get({name, :handlers}, [])
+
+    commands =
+      handlers
+      |> Stream.map(& &1.command())
+      |> Enum.reject(&is_nil/1)
+
+    {valid_commands, invalid_commands} = Enum.split_with(commands, &valid_command?/1)
+
+    Enum.each(invalid_commands, &warn_command_limits(name, &1))
+
+    if valid_commands == [] do
+      :ok
+    else
+      Enum.each(@panel_scopes, &register_command_panel(name, &1, valid_commands))
+    end
+  end
+
+  @spec valid_command?(map()) :: boolean()
+  defp valid_command?(%{name: command_name, description: description}) do
+    String.length(command_name) <= @panel_name_limit and
+      String.length(description) <= @panel_description_limit
+  end
+
+  @spec warn_command_limits(atom(), map()) :: :ok
+  defp warn_command_limits(name, %{name: command_name, description: description}) do
+    Logger.warning(
+      "Ignoring command #{command_name} of #{Utils.bot_name(name)}: " <>
+        "it exceeds the QQ panel limits " <>
+        "(name #{String.length(command_name)}/#{@panel_name_limit}, " <>
+        "description #{String.length(description)}/#{@panel_description_limit} characters)"
+    )
+  end
+
+  @spec register_command_panel(atom(), String.t(), [map()]) :: :ok
+  defp register_command_panel(name, scope, commands) do
+    with {:ok, panels} <- API.fetch_panels(name, scope),
+         :ok <- delete_global_panels(name, panels),
+         {:ok, _panel_id} <- API.create_panel(name, scope, panel_items(commands)) do
+      Logger.info("Registered the #{scope} command panel for #{Utils.bot_name(name)}")
     else
       {:error, error} ->
-        log_failure("Failed to bootstrap", name, error)
-        state = %{state | attempt_number: state.attempt_number + 1}
-        delay = LawnBot.Utils.exp_backoff(state.attempt_number)
-        Process.send_after(self(), :bootstrap, delay)
-        {:noreply, state}
+        log_failure("Failed to register the #{scope} command panel for", name, error)
     end
+  end
+
+  @spec delete_global_panels(atom(), [map()]) :: :ok | {:error, term()}
+  defp delete_global_panels(name, panels) do
+    panels
+    |> Enum.filter(&(&1["target_type"] == "all"))
+    |> Enum.reduce_while(:ok, fn panel, :ok ->
+      case API.delete_panel(name, panel["panel_id"]) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec panel_items([map()]) :: [map()]
+  defp panel_items(commands) do
+    Enum.map(commands, fn %{name: name, description: description} ->
+      %{"type" => "command", "name" => name, "desc" => description}
+    end)
   end
 
   @spec start_workers(atom()) :: :ok
@@ -152,8 +240,11 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
       {:qq_api, http_status, code, _message} ->
         Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, #{code}")
 
-      {:unexpected_response, http_status, _response} ->
-        Logger.error("#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, unexpected response")
+      {:unexpected_response, http_status, response} ->
+        Logger.error(
+          "#{prefix} #{Utils.bot_name(name)}: HTTP #{http_status}, unexpected response: " <>
+            inspect(response, limit: 20, printable_limit: 500)
+        )
 
       {:invalid_field_type, message} ->
         Logger.error("#{prefix} #{Utils.bot_name(name)}: invalid_field_type: #{message}")

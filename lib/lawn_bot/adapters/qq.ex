@@ -67,10 +67,12 @@ defmodule LawnBot.Adapters.QQ do
                       doc: "Adapter instance name, used to distinguish different bots."
                     ],
                     handler: [
-                      type: :atom,
+                      type: {:list, :atom},
                       required: false,
-                      default: LawnBot.ExampleHandler,
-                      doc: "Event handler, a module implementing `LawnBot.Handler`."
+                      default: [LawnBot.ExampleHandler],
+                      doc:
+                        "Event handlers, a list of modules implementing `LawnBot.Handler`. " <>
+                          "Earlier modules take precedence."
                     ],
                     os: [
                       type: :string,
@@ -149,11 +151,13 @@ defmodule LawnBot.Adapters.QQ do
 
   @spec store_configs(options(), atom()) :: :ok
   defp store_configs(opts, name) do
-    handler_module = Keyword.fetch!(opts, :handler)
+    handlers = Keyword.fetch!(opts, :handler)
 
     PersistentTerm.put(name, fn event ->
-      apply(handler_module, :handle_event, [event])
+      LawnBot.Handler.handle_event(handlers, event)
     end)
+
+    PersistentTerm.put({name, :handlers}, handlers)
 
     Enum.each([:app_id, :client_secret, :workers, :os, :browser, :device], fn key ->
       PersistentTerm.put({name, key}, Keyword.fetch!(opts, key))

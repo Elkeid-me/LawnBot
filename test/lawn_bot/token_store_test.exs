@@ -4,22 +4,22 @@ defmodule LawnBot.TokenStoreTest do
   alias LawnBot.TokenStore
 
   setup do
-    if :ets.whereis(:auth_tokens) != :undefined do
-      :ets.delete(:auth_tokens)
+    if :ets.whereis(TokenStore.table_name()) != :undefined do
+      :ets.delete(TokenStore.table_name())
     end
 
     on_exit(fn ->
-      if :ets.whereis(:auth_tokens) != :undefined do
-        :ets.delete(:auth_tokens)
+      if :ets.whereis(TokenStore.table_name()) != :undefined do
+        :ets.delete(TokenStore.table_name())
       end
     end)
   end
 
   test "creates a public, named ETS table" do
-    assert TokenStore.new() == :auth_tokens
-    assert :ets.info(:auth_tokens, :type) == :set
-    assert :ets.info(:auth_tokens, :protection) == :public
-    assert :ets.info(:auth_tokens, :named_table)
+    assert TokenStore.new() == TokenStore.table_name()
+    assert :ets.info(TokenStore.table_name(), :type) == :set
+    assert :ets.info(TokenStore.table_name(), :protection) == :public
+    assert :ets.info(TokenStore.table_name(), :named_table)
   end
 
   test "reuses the existing named table" do
@@ -58,5 +58,9 @@ defmodule LawnBot.TokenStoreTest do
     TokenStore.new()
 
     assert_raise ArgumentError, fn -> TokenStore.get(:MissingBot) end
+  end
+
+  test "table name should be `:auth_tokens`" do
+    assert TokenStore.table_name() == :auth_tokens
   end
 end

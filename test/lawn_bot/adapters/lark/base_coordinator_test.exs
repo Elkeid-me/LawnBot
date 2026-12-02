@@ -37,7 +37,7 @@ defmodule LawnBot.Adapters.Lark.BaseCoordinatorTest do
   end
 
   defp ensure_token_store do
-    case :ets.whereis(:auth_tokens) do
+    case :ets.whereis(TokenStore.table_name()) do
       :undefined -> TokenStore.new()
       _table -> :ok
     end

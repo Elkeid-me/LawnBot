@@ -2,7 +2,7 @@ defmodule LawnBot.ExampleHandler do
   @moduledoc """
   An example implementation of LawnBot.Handler behaviour. Echo the message back to the user.
   """
-  @behaviour LawnBot.Handler
+  use LawnBot.Handler
 
   alias LawnBot.Event.Content
 

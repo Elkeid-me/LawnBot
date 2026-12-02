@@ -13,6 +13,8 @@ defmodule LawnBot.Adapters.QQ.API do
   @api_base_url "https://api.bot.qq.com"
   @token_url "#{@api_base_url}/app/getAppAccessToken"
   @gateway_url "#{@api_base_url}/gateway/bot"
+  @panels_url "#{@api_base_url}/v2/panels"
+  @panel_limit 50
   @inline_upload_limit 5 * 1024 * 1024
   @md5_10m_limit 10_002_432
   @hash_read_size 1_048_576
@@ -79,6 +81,53 @@ defmodule LawnBot.Adapters.QQ.API do
 
       error ->
         Utils.check_api_call_error(error)
+    end
+  end
+
+  @doc "Fetches the command panels effective in `scope`."
+  @spec fetch_panels(atom(), String.t()) :: {:ok, [map()]} | Utils.api_call_error()
+  def fetch_panels(name, scope) do
+    params = %{"scope" => scope, "limit" => @panel_limit}
+
+    case authorized_request(name, :get, @panels_url, params: params) do
+      {:ok, %Req.Response{status: status, body: %{"err_code" => _}} = response}
+      when status in 200..299 ->
+        Utils.check_api_call_error({:ok, response})
+
+      {:ok, %Req.Response{status: status, body: body}}
+      when status in 200..299 and is_map(body) ->
+        case body["records"] do
+          records when is_list(records) -> {:ok, records}
+          nil -> {:ok, []}
+          _other -> {:error, {:unexpected_response, status, body}}
+        end
+
+      error ->
+        Utils.check_api_call_error(error)
+    end
+  end
+
+  @doc "Creates a global command panel for `scope`."
+  @spec create_panel(atom(), String.t(), [map()]) :: {:ok, String.t()} | Utils.api_call_error()
+  def create_panel(name, scope, items) do
+    body = %{"scope" => scope, "target_type" => "all", "panel" => %{"items" => items}}
+
+    case authorized_request(name, :post, @panels_url, json: body) do
+      {:ok, %Req.Response{status: status, body: %{"panel_id" => panel_id}}}
+      when status in 200..299 and is_binary(panel_id) ->
+        {:ok, panel_id}
+
+      error ->
+        Utils.check_api_call_error(error)
+    end
+  end
+
+  @doc "Deletes a command panel."
+  @spec delete_panel(atom(), String.t()) :: :ok | Utils.api_call_error()
+  def delete_panel(name, panel_id) do
+    case authorized_request(name, :delete, "#{@panels_url}/#{panel_id}", []) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 -> :ok
+      error -> Utils.check_api_call_error(error)
     end
   end
 
