@@ -23,7 +23,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
     def handle_event(_event), do: %Response{action: :ignore}
 
     @impl LawnBot.Handler
-    def command, do: %{name: "echo", description: "Echo a message"}
+    def command, do: [%{name: "echo", description: "Echo a message"}]
   end
 
   defmodule LongCommandHandler do
@@ -35,7 +35,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
 
     @impl LawnBot.Handler
     def command do
-      %{name: "a-command-name-over-14", description: String.duplicate("d", 31)}
+      [%{name: "a-command-name-over-14", description: String.duplicate("d", 31)}]
     end
   end
 
@@ -457,7 +457,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
           assert {:noreply, _updated} = Coordinator.handle_continue(:bootstrap, state())
         end)
 
-      assert log =~ "Ignoring command \"a-command-name-over-14\""
+      assert log =~ "Ignoring command a-command-name-over-14"
       assert log =~ "name 22/14"
       assert log =~ "description 31/30"
       refute_received {:panel_request, _}
@@ -490,7 +490,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
           assert {:noreply, _updated} = Coordinator.handle_continue(:bootstrap, state())
         end)
 
-      assert log =~ "Ignoring command \"a-command-name-over-14\""
+      assert log =~ "Ignoring command a-command-name-over-14"
 
       posts =
         for {:panel_request, %Req.Request{method: :post} = request} <- drain_messages() do

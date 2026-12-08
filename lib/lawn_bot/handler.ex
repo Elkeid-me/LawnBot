@@ -16,7 +16,7 @@ defmodule LawnBot.Handler do
 
   @callback handle_event(event :: LawnBot.Event.t()) :: LawnBot.Response.t()
 
-  @callback command() :: %{name: String.t(), description: String.t()} | nil
+  @callback command() :: [%{name: String.t(), description: String.t()}] | nil
 
   defmacro __using__(_opts) do
     quote do

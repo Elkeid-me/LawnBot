@@ -122,8 +122,9 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
 
     commands =
       handlers
-      |> Stream.map(& &1.command())
-      |> Enum.reject(&is_nil/1)
+      |> Stream.map(fn handler -> handler.command() end)
+      |> Stream.filter(&is_list/1)
+      |> Stream.concat()
 
     {valid_commands, invalid_commands} = Enum.split_with(commands, &valid_command?/1)
 
