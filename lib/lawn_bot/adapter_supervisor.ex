@@ -11,8 +11,6 @@ defmodule LawnBot.AdapterSupervisor do
   ```elixir
   @adapter_mapping %{
     qq: LawnBot.Adapters.QQ,
-    lark: LawnBot.Adapters.Lark,
-    feishu: LawnBot.Adapters.Feishu
   }
   ```
   """
@@ -22,9 +20,7 @@ defmodule LawnBot.AdapterSupervisor do
   require Logger
 
   @adapter_mapping %{
-    qq: LawnBot.Adapters.QQ,
-    lark: LawnBot.Adapters.Lark,
-    feishu: LawnBot.Adapters.Feishu
+    qq: LawnBot.Adapters.QQ
   }
 
   @spec start_link(term()) :: Supervisor.on_start()
@@ -41,7 +37,7 @@ defmodule LawnBot.AdapterSupervisor do
   Starts an adapter process for the given platform with the given options. If the platform is not
   supported or the options are invalid, it will return an error.
   """
-  @spec start_adapter(:qq | :lark | :feishu, keyword()) ::
+  @spec start_adapter(:qq, keyword()) ::
           DynamicSupervisor.on_start_child() | {:error, :validation_failed | :not_implemented}
   def start_adapter(platform, options) when is_atom(platform) and is_list(options) do
     case adapter_child_spec(platform, options) do
@@ -74,7 +70,7 @@ defmodule LawnBot.AdapterSupervisor do
   #
   # Returns the child specification for the given adapter platform and options,
   # or an error if the platform is not supported or the options are invalid.
-  @spec adapter_child_spec(:qq | :lark | :feishu, keyword()) ::
+  @spec adapter_child_spec(:qq, keyword()) ::
           {:ok, {module(), keyword()}}
           | {:error, NimbleOptions.ValidationError.t() | :not_implemented}
   for {key, target_module} <- @adapter_mapping do
