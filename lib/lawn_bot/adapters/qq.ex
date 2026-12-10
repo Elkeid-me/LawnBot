@@ -79,21 +79,21 @@ defmodule LawnBot.Adapters.QQ do
                       type_spec: quote(do: String.t()),
                       required: false,
                       default: to_string(elem(:os.type(), 1)),
-                      doc: "`$os` field during authentication."
+                      doc: "`$os` field during authentication. No actual effect."
                     ],
                     browser: [
                       type: :string,
                       type_spec: quote(do: String.t()),
                       required: false,
                       default: "LawnBot",
-                      doc: "`$browser` field during authentication."
+                      doc: "`$browser` field during authentication. No actual effect."
                     ],
                     device: [
                       type: :string,
                       type_spec: quote(do: String.t()),
                       required: false,
                       default: "LawnBot",
-                      doc: "`$device` field during authentication."
+                      doc: "`$device` field during authentication. No actual effect."
                     ],
                     permissions: [
                       type: {:list, {:in, Map.keys(@permissions)}},

@@ -9,9 +9,7 @@ defmodule LawnBot.AdapterSupervisor do
   example:
 
   ```elixir
-  @adapter_mapping %{
-    qq: LawnBot.Adapters.QQ,
-  }
+  @adapter_mapping %{qq: LawnBot.Adapters.QQ}
   ```
   """
 
@@ -19,9 +17,7 @@ defmodule LawnBot.AdapterSupervisor do
 
   require Logger
 
-  @adapter_mapping %{
-    qq: LawnBot.Adapters.QQ
-  }
+  @adapter_mapping %{qq: LawnBot.Adapters.QQ}
 
   @spec start_link(term()) :: Supervisor.on_start()
   def start_link(args) do
@@ -40,17 +36,10 @@ defmodule LawnBot.AdapterSupervisor do
   @spec start_adapter(:qq, keyword()) ::
           DynamicSupervisor.on_start_child() | {:error, :validation_failed | :not_implemented}
   def start_adapter(platform, options) when is_atom(platform) and is_list(options) do
-    case adapter_child_spec(platform, options) do
-      {:ok, spec} ->
-        case DynamicSupervisor.start_child(__MODULE__, spec) do
-          {:ok, _pid} = ok ->
-            ok
-
-          {:error, reason} = error ->
-            Logger.error("Failed to start adapter for platform #{platform}: #{inspect(reason)}.")
-            error
-        end
-
+    with {:ok, spec} <- adapter_child_spec(platform, options),
+         {:ok, pid} <- DynamicSupervisor.start_child(__MODULE__, spec) do
+      {:ok, pid}
+    else
       {:error, %NimbleOptions.ValidationError{} = err} ->
         Logger.error("Failed to start adapter for platform #{platform}: #{Exception.message(err)}.")
         {:error, :validation_failed}
@@ -58,6 +47,10 @@ defmodule LawnBot.AdapterSupervisor do
       {:error, :not_implemented} ->
         Logger.error("Cannot find adapter for platform: #{platform}.")
         {:error, :not_implemented}
+
+      {:error, reason} ->
+        Logger.error("Failed to start adapter for platform #{platform}: #{inspect(reason)}.")
+        {:error, reason}
     end
   end
 
@@ -82,5 +75,5 @@ defmodule LawnBot.AdapterSupervisor do
     end
   end
 
-  defp adapter_child_spec(_, _), do: {:error, :not_implemented}
+  defp adapter_child_spec(_platform, _opts), do: {:error, :not_implemented}
 end

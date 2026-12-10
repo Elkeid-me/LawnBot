@@ -3,6 +3,8 @@ defmodule LawnBot.Event do
   An struct representing an event received by LawnBot. It contains information about the session, message, author, and content of the event.
   """
 
+  alias LawnBot.Event.Content
+
   defstruct [
     :author_id,
     :content,
@@ -12,24 +14,40 @@ defmodule LawnBot.Event do
     :session_type
   ]
 
+  @type message_type :: :normal | :new_friend | :delete_friend
+  @type session_type :: :group | :c2c
+
+  @type event :: %__MODULE__{
+          author_id: String.t(),
+          content: Content.t(),
+          message_id: String.t(),
+          message_type: message_type(),
+          session_id: String.t(),
+          session_type: session_type()
+        }
+
+  @type unknown_event :: %__MODULE__{
+          author_id: nil,
+          content: nil,
+          message_id: nil,
+          message_type: nil,
+          session_id: nil,
+          session_type: nil
+        }
+
   @typedoc """
   The type of an event received by LawnBot. It is a struct containing the following fields:
 
   - `author_id`: The ID of the author of the message.
   - `content`: The content of the message, which can be a string, a `LawnBot.Event.Content` struct, or `nil`.
   - `message_id`: The ID of the message.
-  - `message_type`: The type of message, either `:normal`, `:new_friend`, `:delete_friend`, or `nil`.
+  - `message_type`: The type of message, either `:normal`, `:new_friend`, `:delete_friend`, or `nil`. `nil`
+    is used when LawnBot cannot determine the message type (currently). We will solve it in the future.
   - `session_id`: The ID of the session.
-  - `session_type`: The type of session, either `:group` or `:c2c`.
+  - `session_type`: The type of session, either `:group`, `:c2c`, or `nil`. `nil` is used when LawnBot
+    cannot determine the session type (currently). We will solve it in the future.
   """
-  @type t :: %__MODULE__{
-          author_id: String.t(),
-          content: LawnBot.Event.Content.t(),
-          message_id: String.t(),
-          message_type: :normal | :new_friend | :delete_friend | nil,
-          session_id: String.t(),
-          session_type: :group | :c2c
-        }
+  @type t :: event() | unknown_event()
 end
 
 defmodule LawnBot.Event.Content do
