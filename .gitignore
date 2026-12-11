@@ -22,5 +22,9 @@ lawn_bot-*.tar
 # Temporary files, for example, from tests.
 /tmp/
 
+# User's custom runtime configuration.
 /config/runtime.exs
+
+# User's custom handlers.
+/lib/lawn_bot/handlers
 
