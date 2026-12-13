@@ -62,10 +62,10 @@ defmodule LawnBot.Event.Content do
   @type multi_media_content :: %__MODULE__{
           text: String.t(),
           attachments: [Attachment.t()] | nil,
-          references: [Content.t()] | nil
+          references: Content.t() | nil
         }
 
-  @type history_content :: [Content.t()]
+  @type history_content :: [LawnBot.Event.t()]
 
   @typedoc """
   The type of the content of an event received by LawnBot. It can be a `multi_media_content`, a `history_content`, a string, or `nil`.
