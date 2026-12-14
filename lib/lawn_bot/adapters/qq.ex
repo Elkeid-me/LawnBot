@@ -66,7 +66,7 @@ defmodule LawnBot.Adapters.QQ do
                       required: true,
                       doc: "Adapter instance name, used to distinguish different bots."
                     ],
-                    handler: [
+                    handlers: [
                       type: {:list, :atom},
                       required: false,
                       default: [LawnBot.ExampleHandler],
@@ -151,7 +151,7 @@ defmodule LawnBot.Adapters.QQ do
 
   @spec store_configs(options(), atom()) :: :ok
   defp store_configs(opts, name) do
-    handlers = Keyword.fetch!(opts, :handler)
+    handlers = Keyword.fetch!(opts, :handlers)
 
     PersistentTerm.put(name, fn event ->
       LawnBot.Handler.handle_event(handlers, event)

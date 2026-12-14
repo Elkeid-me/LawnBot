@@ -14,7 +14,7 @@ defmodule LawnBot.Adapters.QQTest do
       assert options[:app_id] == "app"
       assert options[:client_secret] == "secret"
       assert options[:name] == :TestBot
-      assert options[:handler] == [LawnBot.ExampleHandler]
+      assert options[:handlers] == [LawnBot.ExampleHandler]
       assert options[:os] == to_string(elem(:os.type(), 1))
       assert options[:browser] == "LawnBot"
       assert options[:device] == "LawnBot"
@@ -25,7 +25,7 @@ defmodule LawnBot.Adapters.QQTest do
     test "keeps explicitly configured values" do
       options =
         Keyword.merge(@valid_options,
-          handler: [LawnBot.ExampleHandler],
+          handlers: [LawnBot.ExampleHandler],
           os: "linux",
           browser: "browser",
           device: "device",
@@ -92,7 +92,7 @@ defmodule LawnBot.Adapters.QQTest do
       app_id: "app",
       client_secret: "secret",
       name: :QQInitTestBot,
-      handler: [LawnBot.ExampleHandler],
+      handlers: [LawnBot.ExampleHandler],
       permissions: [:guilds, :group_and_c2c],
       workers: 2
     ]

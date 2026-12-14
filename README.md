@@ -25,7 +25,7 @@ config :lawn_bot,
         client_secret: System.get_env("QQ_CLIENT_SECRET", ""),
         name: :LawnBot,
         permissions: [:guilds, :guild_members, :public_guild_messages],
-        handler: [LawnBot.ExampleHandler]
+        handlers: [LawnBot.ExampleHandler]
       ]
     ]
   ]
@@ -42,7 +42,7 @@ config :lawn_bot,
    - `:os` 字符串，无实际意义。默认为 `:os.type() |> elem(1) |> to_string()`，在 Linux 下为 `linux`，Windows 下为 `"nt"`
    - `:browser` 字符串，无实际意义。默认为 `"LawnBot"`。
    - `:device` 字符串，无实际意义。默认为 `"LawnBot"`。
-7. `:handler`（可选）实现 `LawnBot.Handler` 的模块列表，默认为 `[LawnBot.ExampleHandler]`。列表从前至后优先级递减：前面的模块返回 `action: :ignore` 时才会调用后面的模块，返回其他响应时立即结束。QQ 适配器启动时还会读取各模块的 `command/0`，为 `c2c` 与 `group` 场景重建全局指令面板。
+7. `:handlers`（可选）实现 `LawnBot.Handler` 的模块列表，默认为 `[LawnBot.ExampleHandler]`。列表从前至后优先级递减：前面的模块返回 `action: :ignore` 时才会调用后面的模块，返回其他响应时立即结束。QQ 适配器启动时还会读取各模块的 `command/0`，为 `c2c` 与 `group` 场景重建全局指令面板。
 
 ### 运行
 

@@ -7,7 +7,7 @@ config :lawn_bot,
         app_id: System.get_env("QQ_APP_ID", ""),
         client_secret: System.get_env("QQ_CLIENT_SECRET", ""),
         name: :LawnBot,
-        handler: [LawnBot.ExampleHandler]
+        handlers: [LawnBot.ExampleHandler]
       ]
     ]
   ]
