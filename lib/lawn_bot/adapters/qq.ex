@@ -13,8 +13,9 @@ defmodule LawnBot.Adapters.QQ do
 
   require Logger
 
-  @type handler :: {:fun, (LawnBot.Event.t() -> LawnBot.Response.t())} | {:module, module()}
-
+  @typedoc """
+  Set of valid permissions for QQ Bot API. See [QQ 机器人官方文档 | 事件订阅 Intents](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/event-emit/payload.html#事件订阅-intents) for details.
+  """
   @type valid_permissions ::
           :guilds
           | :guild_members
@@ -48,7 +49,7 @@ defmodule LawnBot.Adapters.QQ do
                     app_id: [
                       type: {:custom, LawnBot.Utils, :check_empty_string, []},
                       type_spec: quote(do: String.t()),
-                      type_doc: "`t:String.t/0`, and must be non-empty.",
+                      type_doc: "`t:String.t/0`, and must be non-empty",
                       required: true,
                       doc: "QQ Bot APP ID",
                       redact: true
@@ -56,7 +57,7 @@ defmodule LawnBot.Adapters.QQ do
                     client_secret: [
                       type: {:custom, LawnBot.Utils, :check_empty_string, []},
                       type_spec: quote(do: String.t()),
-                      type_doc: "`t:String.t/0`, and must be non-empty.",
+                      type_doc: "`t:String.t/0`, and must be non-empty",
                       required: true,
                       doc: "QQ Bot Client Secret.",
                       redact: true
@@ -68,6 +69,8 @@ defmodule LawnBot.Adapters.QQ do
                     ],
                     handlers: [
                       type: {:list, :atom},
+                      type_spec: quote(do: [module()]),
+                      type_doc: "list of `t:module/0`",
                       required: false,
                       default: [LawnBot.ExampleHandler],
                       doc:
@@ -97,7 +100,8 @@ defmodule LawnBot.Adapters.QQ do
                     ],
                     permissions: [
                       type: {:list, {:in, Map.keys(@permissions)}},
-                      type_doc: "`t:valid_permissions/0`",
+                      type_spec: quote(do: [valid_permissions()]),
+                      type_doc: "list of `t:valid_permissions/0`",
                       required: false,
                       default: @default_permissions,
                       doc: "List of event permissions to subscribe to."
