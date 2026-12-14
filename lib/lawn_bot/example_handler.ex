@@ -7,8 +7,8 @@ defmodule LawnBot.ExampleHandler do
   alias LawnBot.Event.Content
 
   @impl LawnBot.Handler
-  @spec handle_event(LawnBot.Event.t()) :: LawnBot.Response.t()
-  def handle_event(event) do
+  @spec handle_event(LawnBot.Event.t(), nil) :: LawnBot.Response.t()
+  def handle_event(event, nil) do
     content = get_text_content(event)
 
     %LawnBot.Response{

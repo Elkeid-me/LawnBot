@@ -121,10 +121,7 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
     handlers = PersistentTerm.get({name, :handlers}, [])
 
     commands =
-      handlers
-      |> Stream.map(fn handler -> handler.command() end)
-      |> Stream.filter(&is_list/1)
-      |> Stream.concat()
+      handlers |> Stream.map(& &1.command()) |> Stream.filter(&is_list/1) |> Stream.concat()
 
     {valid_commands, invalid_commands} = Enum.split_with(commands, &valid_command?/1)
 
@@ -187,12 +184,7 @@ defmodule LawnBot.Adapters.QQ.Coordinator do
   @spec start_workers(atom()) :: :ok
   defp start_workers(name) do
     workers = PersistentTerm.get({name, :workers})
-
-    started =
-      0..(workers - 1)
-      |> Stream.map(fn worker_id -> start_worker(name, worker_id) end)
-      |> Enum.count(&is_pid/1)
-
+    started = 0..(workers - 1) |> Stream.map(&start_worker(name, &1)) |> Enum.count(&is_pid/1)
     Logger.info("#{Utils.bot_name(name)} started #{started}/#{workers} worker(s)")
   end
 

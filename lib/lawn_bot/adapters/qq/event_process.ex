@@ -72,6 +72,10 @@ defmodule LawnBot.Adapters.QQ.EventProcess do
     end
   end
 
+  defp extract_content(%{"message_type" => @structured_card}), do: :todo
+  defp extract_content(%{"message_type" => @parallel_message}), do: :todo
+  defp extract_content(%{"message_type" => @history}), do: :todo
+
   defp extract_content(%{"message_type" => @reference} = data) do
     text = Map.get(data, "content")
     attachments = extract_attachments(data)

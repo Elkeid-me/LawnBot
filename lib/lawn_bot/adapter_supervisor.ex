@@ -68,7 +68,7 @@ defmodule LawnBot.AdapterSupervisor do
           | {:error, NimbleOptions.ValidationError.t() | :not_implemented}
   for {key, target_module} <- @adapter_mapping do
     defp adapter_child_spec(unquote(key), options) do
-      case apply(unquote(target_module), :validate_options, [options]) do
+      case unquote(target_module).validate_options(options) do
         {:ok, validated_options} -> {:ok, {unquote(target_module), validated_options}}
         {:error, exception} -> {:error, exception}
       end

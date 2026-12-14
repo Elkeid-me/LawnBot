@@ -7,6 +7,7 @@ defmodule LawnBot.Adapters.QQ do
 
   use Supervisor
 
+  alias :ets, as: ETS
   alias :persistent_term, as: PersistentTerm
   alias LawnBot.Adapters.QQ.Coordinator
   alias LawnBot.Adapters.QQ.Utils
@@ -157,15 +158,15 @@ defmodule LawnBot.Adapters.QQ do
   defp store_configs(opts, name) do
     handlers = Keyword.fetch!(opts, :handlers)
 
-    PersistentTerm.put(name, fn event ->
-      LawnBot.Handler.handle_event(handlers, event)
-    end)
+    tids = handlers |> Stream.map(& &1.ets_table_name()) |> Enum.map(&create_ets_table/1)
 
+    PersistentTerm.put(name, &LawnBot.Handler.handle_event(handlers, tids, &1))
     PersistentTerm.put({name, :handlers}, handlers)
 
-    Enum.each([:app_id, :client_secret, :workers, :os, :browser, :device], fn key ->
-      PersistentTerm.put({name, key}, Keyword.fetch!(opts, key))
-    end)
+    Enum.each(
+      [:app_id, :client_secret, :workers, :os, :browser, :device],
+      &PersistentTerm.put({name, &1}, Keyword.fetch!(opts, &1))
+    )
 
     permissions =
       opts
@@ -173,6 +174,15 @@ defmodule LawnBot.Adapters.QQ do
       |> Enum.reduce(0, fn permission, acc -> acc + Map.get(@permissions, permission) end)
 
     PersistentTerm.put({name, :permissions}, permissions)
+  end
+
+  @spec create_ets_table(nil) :: nil
+  defp create_ets_table(nil), do: nil
+
+  @spec create_ets_table({atom(), [term()]}) :: ETS.tid()
+  defp create_ets_table({name, opts}) do
+    opts = opts |> Stream.reject(&(&1 == :named_table)) |> Enum.uniq()
+    ETS.new(name, opts)
   end
 
   @spec start_children(options(), atom()) ::

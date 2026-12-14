@@ -1,8 +1,8 @@
 defmodule LawnBot.TestReqStub do
-  @moduledoc """
-  A Req adapter used in tests. Stubs can be registered in the process dictionary
-  (for synchronous calls) or in persistent_term (for calls made from tasks).
-  """
+  @moduledoc false
+
+  # (for synchronous calls) or in persistent_term (for calls made from tasks).
+  # A Req adapter used in tests. Stubs can be registered in the process dictionary
 
   @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
   def run(request) do

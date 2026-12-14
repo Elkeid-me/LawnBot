@@ -49,21 +49,23 @@ defmodule LawnBot.ExampleHandlerTest do
     content = %Content{text: "look", attachments: [first, second], references: nil}
 
     assert %Response{text: "look", attachment: {:url, "https://example.com/first.png"}} =
-             ExampleHandler.handle_event(event(content))
+             ExampleHandler.handle_event(event(content), nil)
   end
 
   test "falls back to Unknown for missing or non-text content" do
-    assert %Response{text: "Unknown", attachment: nil} = ExampleHandler.handle_event(event(nil))
+    assert %Response{text: "Unknown", attachment: nil} =
+             ExampleHandler.handle_event(event(nil), nil)
 
     assert %Response{text: "Unknown"} =
-             ExampleHandler.handle_event(event(%Content{text: nil, attachments: nil}))
+             ExampleHandler.handle_event(event(%Content{text: nil, attachments: nil}), nil)
 
-    assert %Response{text: "Unknown"} = ExampleHandler.handle_event(event(%Content{}))
+    assert %Response{text: "Unknown"} = ExampleHandler.handle_event(event(%Content{}), nil)
   end
 
   test "ignores empty attachment lists" do
     content = %Content{text: "hello", attachments: [], references: nil}
 
-    assert %Response{text: "hello", attachment: nil} = ExampleHandler.handle_event(event(content))
+    assert %Response{text: "hello", attachment: nil} =
+             ExampleHandler.handle_event(event(content), nil)
   end
 end
