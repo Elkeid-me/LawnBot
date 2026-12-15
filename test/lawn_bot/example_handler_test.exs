@@ -34,13 +34,14 @@ defmodule LawnBot.ExampleHandlerTest do
              text: "hello",
              attachment: nil,
              reference_message_id: "message-1"
-           } = ExampleHandler.handle_event(event("hello"))
+           } = ExampleHandler.handle_event(event("hello"), nil)
   end
 
   test "uses the text field of a multimedia content" do
     content = %Content{text: "hello", attachments: nil, references: nil}
 
-    assert %Response{text: "hello", attachment: nil} = ExampleHandler.handle_event(event(content))
+    assert %Response{text: "hello", attachment: nil} =
+             ExampleHandler.handle_event(event(content), nil)
   end
 
   test "forwards the first attachment url" do

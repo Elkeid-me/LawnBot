@@ -60,28 +60,27 @@ defmodule LawnBot.HandlerTest do
   end
 
   test "returns ignore when there are no handlers" do
-    assert %Response{action: :ignore} = Handler.handle_event([], [], event())
+    assert %Response{action: :ignore} = Handler.handle_event([], event())
   end
 
   test "returns ignore when every handler ignores the event" do
     assert %Response{action: :ignore} =
-             Handler.handle_event([IgnoreHandler, IgnoreHandler], [nil, nil], event())
+             Handler.handle_event([{IgnoreHandler, nil}, {IgnoreHandler, nil}], event())
   end
 
   test "stops at the first handler that responds" do
     assert %Response{action: :reply, text: "reply"} =
              Handler.handle_event(
-               [IgnoreHandler, ReplyHandler, BrokenHandler],
-               [nil, nil, nil],
+               [{IgnoreHandler, nil}, {ReplyHandler, nil}, {BrokenHandler, nil}],
                event()
              )
 
     assert %Response{action: :new_message, text: "new"} =
-             Handler.handle_event([NewMessageHandler, BrokenHandler], [nil, nil], event())
+             Handler.handle_event([{NewMessageHandler, nil}, {BrokenHandler, nil}], event())
   end
 
   test "treats the order of the list as priority order" do
     assert %Response{action: :new_message, text: "new"} =
-             Handler.handle_event([NewMessageHandler, ReplyHandler], [nil, nil], event())
+             Handler.handle_event([{NewMessageHandler, nil}, {ReplyHandler, nil}], event())
   end
 end

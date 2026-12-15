@@ -157,10 +157,9 @@ defmodule LawnBot.Adapters.QQ do
   @spec store_configs(options(), atom()) :: :ok
   defp store_configs(opts, name) do
     handlers = Keyword.fetch!(opts, :handlers)
-
     tids = handlers |> Stream.map(& &1.ets_table_name()) |> Enum.map(&create_ets_table/1)
-
-    PersistentTerm.put(name, &LawnBot.Handler.handle_event(handlers, tids, &1))
+    fusion_handler = Enum.zip(handlers, tids)
+    PersistentTerm.put(name, &LawnBot.Handler.handle_event(fusion_handler, &1))
     PersistentTerm.put({name, :handlers}, handlers)
 
     Enum.each(
@@ -181,7 +180,11 @@ defmodule LawnBot.Adapters.QQ do
 
   @spec create_ets_table({atom(), [term()]}) :: ETS.tid()
   defp create_ets_table({name, opts}) do
-    opts = opts |> Stream.reject(&(&1 == :named_table)) |> Enum.uniq()
+    opts =
+      (opts ++ [:public])
+      |> Stream.reject(&(&1 == :named_table or &1 == :protected or &1 == :private))
+      |> Enum.uniq()
+
     ETS.new(name, opts)
   end
 

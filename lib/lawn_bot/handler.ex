@@ -27,6 +27,23 @@ defmodule LawnBot.Handler do
   """
   @callback command() :: [%{name: String.t(), description: String.t()}] | nil
 
+  @typep type() :: :set | :ordered_set | :bag | :duplicate_bag
+  @typep access() :: :public | :protected | :private
+  @typep tweaks() ::
+           {:write_concurrency, boolean() | :auto}
+           | {:read_concurrency, boolean()}
+           | {:decentralized_counters, boolean()}
+           | :compressed
+  @typep option() ::
+           type()
+           | access()
+           | :named_table
+           | {:keypos, pos_integer()}
+           | {:heir, :none}
+           | {:heir, pid()}
+           | {:heir, pid(), term()}
+           | tweaks()
+
   @doc """
   The name and options of the ETS table used by the handler to store state. Optional.
 
@@ -36,9 +53,12 @@ defmodule LawnBot.Handler do
   table. Instead, an anonymous table is created, and its `t::ets.tid/0` is passed directly to
   `handle_event`.
 
+  `:named_table` is not allowed in the options, and `:public` is always added to the options.
+  So `:private` and `:protected` are not allowed in the options either.
+
   Handlers that do not require an ETS table return `nil` by default.
   """
-  @callback ets_table_name() :: {atom(), keyword()} | nil
+  @callback ets_table_name() :: {atom(), [option()]} | nil
 
   defmacro __using__(_opts) do
     quote do
@@ -61,11 +81,10 @@ defmodule LawnBot.Handler do
   Dispatches `event` to `handlers` in order, stopping at the first response
   whose action is not `:ignore`.
   """
-  @spec handle_event([module()], [ETS.tid()], LawnBot.Event.t()) :: LawnBot.Response.t()
-  def handle_event(handlers, tids, event) do
-    handlers
-    |> Stream.zip(tids)
-    |> Enum.reduce_while(%LawnBot.Response{action: :ignore}, fn {handler, tid}, ignored ->
+  @spec handle_event([{module(), ETS.tid() | nil}], LawnBot.Event.t()) :: LawnBot.Response.t()
+  def handle_event(fusion_handler, event) do
+    Enum.reduce_while(fusion_handler, %LawnBot.Response{action: :ignore}, fn {handler, tid},
+                                                                             ignored ->
       case handler.handle_event(event, tid) do
         %LawnBot.Response{action: :ignore} -> {:cont, ignored}
         response -> {:halt, response}

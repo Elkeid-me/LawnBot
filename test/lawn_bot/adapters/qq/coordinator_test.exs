@@ -20,7 +20,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
     use LawnBot.Handler
 
     @impl LawnBot.Handler
-    def handle_event(_event), do: %Response{action: :ignore}
+    def handle_event(_event, nil), do: %Response{action: :ignore}
 
     @impl LawnBot.Handler
     def command, do: [%{name: "echo", description: "Echo a message"}]
@@ -31,7 +31,7 @@ defmodule LawnBot.Adapters.QQ.CoordinatorTest do
     use LawnBot.Handler
 
     @impl LawnBot.Handler
-    def handle_event(_event), do: %Response{action: :ignore}
+    def handle_event(_event, nil), do: %Response{action: :ignore}
 
     @impl LawnBot.Handler
     def command do
